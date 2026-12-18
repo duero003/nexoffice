@@ -1,4 +1,4 @@
-//! nexoffice v0.1.0: kantor harness lokal, inti Rust.
+//! nexoffice v0.1.1: kantor harness lokal, inti Rust.
 //!
 //! Versi Rust dari mexoffice (repo lama dibekukan di v0.3.15). UI kantornya
 //! sama — canvas isometrik, karakter, interior 360, chat — tetapi
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type V = Value;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.1.1";
 const MAX_BODY_BYTES: usize = 18_000_000;
 const MAX_IMAGE_DATA_URL: usize = 4_000_000;
 const MAX_CHAT_GROUPS: usize = 40;
@@ -882,8 +882,36 @@ fn redact_secrets(text: &str, secrets: &[String]) -> String {
 #[derive(Clone)]
 struct ImagePayload { id: String, name: String, mime: String, base64: String, path: PathBuf }
 
+/// Agent HTTP untuk provider dan MCP HTTP. Di Windows TLS-nya Schannel
+/// bawaan Windows (native-tls) supaya build tidak butuh compiler C;
+/// platform lain memakai rustls bawaan ureq. Lihat Cargo.toml.
 fn http_agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(timeout).build()
+    let builder = ureq::AgentBuilder::new().timeout(timeout);
+    #[cfg(windows)]
+    let builder = match windows_tls() {
+        Some(connector) => builder.tls_connector(connector),
+        None => builder,
+    };
+    builder.build()
+}
+
+/// Satu connector Schannel untuk semua panggilan. Kalau Schannel tidak
+/// bisa dimulai, alasannya dicetak sekali dan HTTPS gagal dengan error
+/// ureq yang jelas ("no TLS backend is configured"), HTTP lokal tetap
+/// jalan — tidak ada fallback diam-diam yang pura-pura aman.
+#[cfg(windows)]
+fn windows_tls() -> Option<Arc<ureq::native_tls::TlsConnector>> {
+    static CONNECTOR: std::sync::OnceLock<Option<Arc<ureq::native_tls::TlsConnector>>> =
+        std::sync::OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| match ureq::native_tls::TlsConnector::new() {
+            Ok(connector) => Some(Arc::new(connector)),
+            Err(error) => {
+                eprintln!("nexoffice: TLS Windows (Schannel) tidak bisa dimulai: {error}");
+                None
+            }
+        })
+        .clone()
 }
 
 /// Satu panggilan HTTP JSON; error provider diterjemahkan apa adanya,

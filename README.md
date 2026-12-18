@@ -34,6 +34,40 @@ Atau langsung `cargo run --release`. `PORT`, `HOST`, dan
 `NEXOFFICE_DATA_DIR` bisa diganti lewat environment variable atau file
 `.env` (lihat `.env.example`).
 
+### Windows tanpa Visual Studio (toolchain GNU)
+
+Tidak perlu Visual Studio yang beberapa GB itu, dan tidak perlu MinGW/gcc.
+Sejak v0.1.1, HTTPS di Windows memakai TLS bawaan Windows (Schannel), jadi
+build-nya tidak menyentuh compiler C sama sekali — v0.1.0 gagal di sini
+dengan `failed to find tool "gcc.exe"` karena ring/rustls butuh compiler C.
+
+1. Unduh `rustup-init.exe` dari [rustup.rs](https://rustup.rs). Kalau
+   SmartScreen memperingatkan, klik **More info** lalu **Run anyway** —
+   asal file-nya dari rustup.rs.
+2. Di pertanyaan prasyarat Visual C++, pilih
+   **3) Don't install the prerequisites**, lalu lanjut pilihan default.
+3. Buka terminal baru, pasang dan jadikan GNU toolchain bawaan:
+
+   ```powershell
+   rustup toolchain install stable-x86_64-pc-windows-gnu
+   rustup default stable-x86_64-pc-windows-gnu
+   ```
+
+4. Ambil dan jalankan nexoffice:
+
+   ```powershell
+   git clone https://github.com/duero003/nexoffice
+   cd nexoffice
+   cargo run --release
+   ```
+
+Build pertama mengunduh crate dan agak lama, sekali saja. Setelah itu
+tinggal `cargo run --release` lagi, atau langsung
+`target\release\nexoffice.exe`. Buka <http://127.0.0.1:4173>.
+
+Kalau sebelumnya pernah gagal build v0.1.0, cukup `git pull` lalu
+`cargo run --release` lagi; tidak perlu menghapus apa pun.
+
 Pertama kali kantornya kosong. Tambah karyawan dari pustaka karakter
 (robot + 7 karakter, tanpa jobdesk bawaan) atau upload gambarmu sendiri,
 beri nama dan jobdesk-nya sendiri, maksimal 8 karyawan. Atur otaknya di
@@ -43,7 +77,11 @@ Pindahan dari mexoffice: salin folder `data/` mexoffice ke samping binary
 nexoffice. Format `office.json` dan `config.json`-nya sama, dan ini sudah
 diuji (karyawan, memori, dan catatan mexoffice terbaca di nexoffice).
 
-## Yang ada di v0.1.0
+## Yang ada di v0.1.1
+
+v0.1.1 satu perbaikan saja: build Windows tidak lagi butuh compiler C
+(TLS Schannel bawaan Windows, bukan ring/rustls), jadi toolchain GNU tanpa
+Visual Studio bisa membangunnya. Fitur dan datanya sama dengan v0.1.0.
 
 Kontrak API-nya sama dengan mexoffice v0.3.15, jadi fiturnya sama:
 
@@ -82,7 +120,7 @@ Kontrak API-nya sama dengan mexoffice v0.3.15, jadi fiturnya sama:
 
 Diukur di mesin yang sama (Linux x86_64, 2026-12-18):
 
-| | mexoffice v0.3.15 (Node) | nexoffice v0.1.0 (Rust) |
+| | mexoffice v0.3.15 (Node) | nexoffice v0.1.1 (Rust) |
 |---|---|---|
 | Yang dijalankan pengguna | Node ≥18 + folder 3,2 MB | satu binary 4,76 MB |
 | Runtime yang harus terpasang | Node (binary Node sendiri ±121 MB) | tidak ada |
@@ -99,7 +137,7 @@ JavaScript di browser, jadi ringan-tajamnya sama seperti sebelumnya.
 
 ## Belum paritas / belum terbukti
 
-Jujur soal batas v0.1.0 ini:
+Jujur soal batas v0.1.1 ini:
 
 - **Uji lebih sedikit.** `scripts/verify.mjs` menjalankan binary salinan
   bersih dan menguji 56 pemeriksaan ujung-ke-ujung dengan mock lokal
@@ -113,9 +151,15 @@ Jujur soal batas v0.1.0 ini:
 - **Ekstraksi PDF lebih sederhana.** Teks literal di stream PDF dibaca;
   teks heksadesimal dan kerning rumit yang ditangani versi Node belum
   semuanya. PDF hasil pindai tetap tidak dikarang isinya.
-- **Binary hanya dibangun dan diuji di Linux.** Kode Windows/macOS ada
-  (CLI lewat `cmd /C`, folder OpenBot per platform) tetapi belum dibangun
-  atau diuji di sana.
+- **Binary baru dijalankan dan diuji di Linux.** Kode Windows/macOS ada
+  (CLI lewat `cmd /C`, folder OpenBot per platform). Untuk Windows,
+  v0.1.1 sudah dibuktikan terkompilasi penuh untuk
+  `x86_64-pc-windows-gnu` tanpa ring/cc/compiler C (`cargo tree` target
+  itu bersih: TLS-nya Schannel bawaan Windows), tetapi binary Windows-nya
+  belum pernah dijalankan di Windows sungguhan — build dan jalan pertama
+  di laptop Windows masih pembuktian yang sesungguhnya. Platform selain
+  Windows tetap rustls, jadi build Linux/macOS masih memakai compiler C
+  bawaan toolchain normalnya.
 - **Server HTTP-nya kecil dan sengaja sederhana**: satu koneksi per
   permintaan, tanpa keep-alive dan tanpa body chunked. Cukup untuk browser
   lokal, bukan server umum.
