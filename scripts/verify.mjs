@@ -205,7 +205,7 @@ while (Date.now() - startedAt < 10000) {
   await sleep(25);
 }
 const startupMs = Date.now() - startedAt;
-check("health", health?.data?.name === "nexoffice" && health?.data?.version === "0.1.1", serverLog);
+check("health", health?.data?.name === "nexoffice" && health?.data?.version === "0.1.2", serverLog);
 const home = await fetch(`${APP}/`).then((r) => r.text());
 check("UI tertanam", home.includes("nexoffice") && home.includes("app.js"));
 const appJs = await fetch(`${APP}/app.js`);

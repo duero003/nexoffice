@@ -1,6 +1,6 @@
 [package]
 name = "nexoffice"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Kantor harness isometrik lokal dengan inti Rust: karyawan agent dengan otak, skill, alat MCP, delegasi, memori, dan izin yang diatur pemiliknya."
 license-file = "LICENSE"
@@ -11,16 +11,19 @@ base64 = "0.22"
 sha2 = "0.10"
 flate2 = "1"
 
-# HTTPS provider/MCP. Di Windows pakai TLS bawaan Windows (Schannel lewat
-# native-tls), BUKAN rustls+ring: ring butuh compiler C (gcc.exe / Visual
-# Studio) saat build, jadi `cargo build --release` gagal di toolchain GNU
-# polos tanpa Visual Studio. Schannel murni binding Rust ke API Windows,
-# jadi build Windows tidak butuh compiler C sama sekali. Platform lain
-# tetap rustls seperti sebelumnya (di sana compiler C memang bagian dari
-# toolchain normal). Resolver 2 (edition 2021) memastikan fitur kedua
-# target ini tidak dicampur.
+# HTTPS provider/MCP. Di Windows TIDAK ADA stack TLS di binary ini:
+# v0.1.0 rustls+ring gagal di toolchain GNU polos karena ring butuh
+# gcc.exe, v0.1.1 Schannel (native-tls) gagal juga karena binding
+# raw-dylib-nya membuat rustc memanggil dlltool.exe MinGW. Sejak v0.1.2
+# HTTPS Windows lewat curl.exe bawaan Windows (System32) dari
+# src/main.rs, jadi build Windows GNU minimal tidak menyentuh gcc,
+# dlltool, MinGW, atau Visual Studio, dan `cargo tree --target
+# x86_64-pc-windows-gnu` bersih dari ring/cc/schannel/native-tls. ureq
+# di Windows hanya untuk HTTP lokal. Platform lain tetap rustls (di sana
+# compiler C memang bagian dari toolchain normal). Resolver 2 (edition
+# 2021) memastikan fitur kedua target ini tidak dicampur.
 [target.'cfg(windows)'.dependencies]
-ureq = { version = "2", default-features = false, features = ["native-tls", "gzip"] }
+ureq = { version = "2", default-features = false, features = ["gzip"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }

@@ -36,10 +36,16 @@ Atau langsung `cargo run --release`. `PORT`, `HOST`, dan
 
 ### Windows tanpa Visual Studio (toolchain GNU)
 
-Tidak perlu Visual Studio yang beberapa GB itu, dan tidak perlu MinGW/gcc.
-Sejak v0.1.1, HTTPS di Windows memakai TLS bawaan Windows (Schannel), jadi
-build-nya tidak menyentuh compiler C sama sekali — v0.1.0 gagal di sini
-dengan `failed to find tool "gcc.exe"` karena ring/rustls butuh compiler C.
+Tidak perlu Visual Studio yang beberapa GB itu, dan tidak perlu memasang
+MinGW, gcc, atau dlltool. Sejak v0.1.2 binary Windows tidak membawa stack
+TLS apa pun: HTTPS lewat `curl.exe` bawaan Windows sendiri (System32, ada
+sejak Windows 10 1803 dan di semua Windows 11), HTTP lokal tetap langsung.
+Dua versi sebelumnya gagal persis di profil minimal ini — v0.1.0 dengan
+`failed to find tool "gcc.exe"` karena ring/rustls butuh compiler C,
+v0.1.1 dengan `error calling dlltool 'dlltool.exe'` karena binding
+Schannel (raw-dylib) butuh dlltool MinGW. Linker finalnya dari komponen
+rust-mingw bawaan rustup, yang ikut juga di profil minimal, jadi tidak ada
+yang dipasang sendiri.
 
 1. Unduh `rustup-init.exe` dari [rustup.rs](https://rustup.rs). Kalau
    SmartScreen memperingatkan, klik **More info** lalu **Run anyway** —
@@ -65,8 +71,19 @@ Build pertama mengunduh crate dan agak lama, sekali saja. Setelah itu
 tinggal `cargo run --release` lagi, atau langsung
 `target\release\nexoffice.exe`. Buka <http://127.0.0.1:4173>.
 
-Kalau sebelumnya pernah gagal build v0.1.0, cukup `git pull` lalu
-`cargo run --release` lagi; tidak perlu menghapus apa pun.
+Kalau sebelumnya pernah gagal build v0.1.0 atau v0.1.1, cukup `git pull`
+lalu `cargo run --release` lagi; tidak perlu menghapus apa pun. Kalau yang
+hilang justru linker-nya, jalankan lagi
+`rustup toolchain install stable-x86_64-pc-windows-gnu` — komponen
+linker-nya bawaan rustup.
+
+Jalur curl-nya aman-amanan: tanpa shell, URL dan kunci masuk lewat config
+di stdin (tidak jadi argumen proses, jadi tidak kelihatan di daftar
+proses), `.curlrc` tidak dibaca, verifikasi sertifikat menyala, HTTPS
+tidak boleh dialihkan turun ke HTTP, pengalihan pindah origin membuang
+header kunci, dan body lewat berkas sementara per-pengguna yang langsung
+dihapus. Kalau `curl.exe` tidak ketemu, HTTPS berhenti dengan pesan jelas
+— kuncinya tidak dikirim lewat program lain.
 
 Pertama kali kantornya kosong. Tambah karyawan dari pustaka karakter
 (robot + 7 karakter, tanpa jobdesk bawaan) atau upload gambarmu sendiri,
@@ -77,11 +94,12 @@ Pindahan dari mexoffice: salin folder `data/` mexoffice ke samping binary
 nexoffice. Format `office.json` dan `config.json`-nya sama, dan ini sudah
 diuji (karyawan, memori, dan catatan mexoffice terbaca di nexoffice).
 
-## Yang ada di v0.1.1
+## Yang ada di v0.1.2
 
-v0.1.1 satu perbaikan saja: build Windows tidak lagi butuh compiler C
-(TLS Schannel bawaan Windows, bukan ring/rustls), jadi toolchain GNU tanpa
-Visual Studio bisa membangunnya. Fitur dan datanya sama dengan v0.1.0.
+v0.1.2 satu perbaikan saja, melanjutkan v0.1.1 yang ternyata masih gagal:
+build Windows GNU minimal tidak butuh gcc, dlltool, MinGW, atau Visual
+Studio, karena Schannel/native-tls dibuang dan HTTPS Windows lewat
+`curl.exe` bawaan Windows. Fitur dan datanya sama dengan v0.1.0.
 
 Kontrak API-nya sama dengan mexoffice v0.3.15, jadi fiturnya sama:
 
@@ -120,14 +138,14 @@ Kontrak API-nya sama dengan mexoffice v0.3.15, jadi fiturnya sama:
 
 Diukur di mesin yang sama (Linux x86_64, 2026-12-18):
 
-| | mexoffice v0.3.15 (Node) | nexoffice v0.1.1 (Rust) |
+| | mexoffice v0.3.15 (Node) | nexoffice v0.1.2 (Rust) |
 |---|---|---|
 | Yang dijalankan pengguna | Node ≥18 + folder 3,2 MB | satu binary 4,76 MB |
 | Runtime yang harus terpasang | Node (binary Node sendiri ±121 MB) | tidak ada |
 | Start sampai menjawab | 105–135 ms | ±7 ms |
 | UI | sama | sama (tertanam di binary) |
 | Data | `data/` JSON lokal | format yang sama, bisa dipindah |
-| Uji otomatis | 313 pemeriksaan | 56 pemeriksaan ujung-ke-ujung + 6 unit test |
+| Uji otomatis | 313 pemeriksaan | 56 pemeriksaan ujung-ke-ujung + 12 unit test |
 
 Yang benar-benar terasa: tidak ada Node yang harus dipasang, start jauh
 lebih cepat, dan satu file untuk dibagikan. Kecepatan jawaban karyawan
@@ -137,7 +155,7 @@ JavaScript di browser, jadi ringan-tajamnya sama seperti sebelumnya.
 
 ## Belum paritas / belum terbukti
 
-Jujur soal batas v0.1.1 ini:
+Jujur soal batas v0.1.2 ini:
 
 - **Uji lebih sedikit.** `scripts/verify.mjs` menjalankan binary salinan
   bersih dan menguji 56 pemeriksaan ujung-ke-ujung dengan mock lokal
@@ -153,13 +171,18 @@ Jujur soal batas v0.1.1 ini:
   semuanya. PDF hasil pindai tetap tidak dikarang isinya.
 - **Binary baru dijalankan dan diuji di Linux.** Kode Windows/macOS ada
   (CLI lewat `cmd /C`, folder OpenBot per platform). Untuk Windows,
-  v0.1.1 sudah dibuktikan terkompilasi penuh untuk
-  `x86_64-pc-windows-gnu` tanpa ring/cc/compiler C (`cargo tree` target
-  itu bersih: TLS-nya Schannel bawaan Windows), tetapi binary Windows-nya
-  belum pernah dijalankan di Windows sungguhan — build dan jalan pertama
-  di laptop Windows masih pembuktian yang sesungguhnya. Platform selain
-  Windows tetap rustls, jadi build Linux/macOS masih memakai compiler C
-  bawaan toolchain normalnya.
+  Untuk v0.1.2, `cargo tree --target x86_64-pc-windows-gnu` bersih dari
+  ring/cc/schannel/native-tls, `cargo check` target itu lolos, semua
+  crate-nya terkompilasi tanpa alat MinGW, dan exe Windows-nya berhasil
+  di-link silang dari Linux (LLD + import library rust-mingw; di laptop
+  Windows linker-nya yang bawaan rustup). Jalur curl-nya diuji utuh
+  melawan mock lokal — header rahasia, body besar, gzip, status error,
+  pengalihan satu dan lintas origin, timeout — tetapi dengan curl Linux,
+  bukan `curl.exe` Windows sungguhan, dan binary Windows-nya belum pernah
+  dijalankan di Windows sungguhan. Build dan jalan pertama di laptop
+  Windows masih pembuktian yang sesungguhnya. Platform selain Windows
+  tetap rustls, jadi build Linux/macOS masih memakai compiler C bawaan
+  toolchain normalnya.
 - **Server HTTP-nya kecil dan sengaja sederhana**: satu koneksi per
   permintaan, tanpa keep-alive dan tanpa body chunked. Cukup untuk browser
   lokal, bukan server umum.

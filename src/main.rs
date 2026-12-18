@@ -1,4 +1,4 @@
-//! nexoffice v0.1.1: kantor harness lokal, inti Rust.
+//! nexoffice v0.1.2: kantor harness lokal, inti Rust.
 //!
 //! Versi Rust dari mexoffice (repo lama dibekukan di v0.3.15). UI kantornya
 //! sama — canvas isometrik, karakter, interior 360, chat — tetapi
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type V = Value;
 
-const VERSION: &str = "0.1.1";
+const VERSION: &str = "0.1.2";
 const MAX_BODY_BYTES: usize = 18_000_000;
 const MAX_IMAGE_DATA_URL: usize = 4_000_000;
 const MAX_CHAT_GROUPS: usize = 40;
@@ -882,36 +882,440 @@ fn redact_secrets(text: &str, secrets: &[String]) -> String {
 #[derive(Clone)]
 struct ImagePayload { id: String, name: String, mime: String, base64: String, path: PathBuf }
 
-/// Agent HTTP untuk provider dan MCP HTTP. Di Windows TLS-nya Schannel
-/// bawaan Windows (native-tls) supaya build tidak butuh compiler C;
-/// platform lain memakai rustls bawaan ureq. Lihat Cargo.toml.
-fn http_agent(timeout: Duration) -> ureq::Agent {
-    let builder = ureq::AgentBuilder::new().timeout(timeout);
-    #[cfg(windows)]
-    let builder = match windows_tls() {
-        Some(connector) => builder.tls_connector(connector),
-        None => builder,
-    };
-    builder.build()
+/* ---------------- transport HTTP provider & MCP ---------------- */
+//
+// Windows tidak membawa stack TLS apa pun di binary ini, dan itu disengaja
+// setelah dua kali kena di laptop pengguna sungguhan:
+//
+//   - v0.1.0 rustls+ring: ring mengompilasi C, jadi toolchain GNU polos
+//     tanpa Visual Studio gagal dengan `failed to find tool "gcc.exe"`.
+//   - v0.1.1 Schannel (native-tls): binding-nya memakai raw-dylib
+//     (windows_link), dan untuk target GNU rustc membuat import library
+//     raw-dylib dengan dlltool.exe dari MinGW — yang juga tidak ada di
+//     profil minimal: `error calling dlltool 'dlltool.exe': program not
+//     found`.
+//
+// Jadi di Windows, HTTPS lewat curl.exe bawaan Windows sendiri
+// (System32, ada sejak Windows 10 1803 dan di semua Windows 11), dan
+// build-nya tidak menyentuh gcc, dlltool, MinGW, atau Visual Studio sama
+// sekali: `cargo tree --target x86_64-pc-windows-gnu` bersih dari
+// ring/cc/schannel/native-tls. HTTP (provider lokal, OpenBot, MCP lokal)
+// tetap langsung lewat ureq tanpa proses tambahan. Platform lain tetap
+// rustls seperti sebelumnya.
+//
+// Keamanan jalur curl:
+//   - Tanpa shell: Command langsung ke System32\curl.exe, argumennya cuma
+//     `-q --config -`. -q mematikan .curlrc pengguna, jadi tidak ada
+//     opsi nyasar (insecure, trace) yang ikut terbaca.
+//   - URL, header, dan kunci masuk lewat config di stdin, tidak pernah
+//     jadi argumen proses, jadi tidak kelihatan di daftar proses.
+//   - Body (prompt/gambar, bukan kunci) lewat berkas sementara per-
+//     pengguna yang dihapus begitu panggilan selesai, karena stdin sudah
+//     dipakai config dan baris config curl lama punya batas panjang.
+//   - Verifikasi sertifikat bawaan curl menyala (tidak ada -k di mana
+//     pun), protokol dikunci ke skema URL-nya, proxy dari environment
+//     dimatikan (ureq sebelumnya juga tidak memakainya).
+//   - Pengalihan diikuti sendiri, maksimal 5: HTTPS tidak boleh turun ke
+//     HTTP, dan pindah origin membuang semua header kecuali Content-Type,
+//     Accept, dan MCP-Protocol-Version — curl sendiri cuma membuang
+//     Authorization, x-api-key dan kawan-kawan akan ikut bocor kalau
+//     --location yang dipakai.
+//   - Header dengan CR/LF ditolak, pesan error curl disensor dari nilai
+//     header dan URL sebelum naik ke UI.
+
+struct HttpReply { status: u16, headers: Vec<(String, String)>, body: String }
+impl HttpReply {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
-/// Satu connector Schannel untuk semua panggilan. Kalau Schannel tidak
-/// bisa dimulai, alasannya dicetak sekali dan HTTPS gagal dengan error
-/// ureq yang jelas ("no TLS backend is configured"), HTTP lokal tetap
-/// jalan — tidak ada fallback diam-diam yang pura-pura aman.
+/// Satu panggilan HTTP(S) untuk provider dan MCP HTTP. Header terakhir
+/// dengan nama yang sama menang, seperti `set` di ureq sebelumnya.
+fn http_send(
+    url: &str, method: &str, headers: &[(String, String)], body: Option<&str>,
+    timeout: Duration,
+) -> Result<HttpReply, String> {
+    let mut clean: Vec<(String, String)> = Vec::new();
+    for (key, value) in headers {
+        clean.retain(|(existing, _)| !existing.eq_ignore_ascii_case(key));
+        clean.push((key.clone(), value.clone()));
+    }
+    #[cfg(windows)]
+    if url_scheme(url).as_deref() == Some("https") {
+        return windows_curl_send(url, method, &clean, body, timeout);
+    }
+    ureq_send(url, method, &clean, body, timeout)
+}
+
+fn ureq_send(
+    url: &str, method: &str, headers: &[(String, String)], body: Option<&str>,
+    timeout: Duration,
+) -> Result<HttpReply, String> {
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    let mut request = agent.request(method, url);
+    for (key, value) in headers { request = request.set(key, value); }
+    let outcome = match body {
+        Some(text) => request.send_string(text),
+        None => request.call(),
+    };
+    let response = match outcome {
+        Ok(response) => response,
+        Err(ureq::Error::Status(_, response)) => response,
+        Err(error) => return Err(error.to_string()),
+    };
+    let status = response.status();
+    let headers = response.headers_names().iter()
+        .flat_map(|name| response.all(name).into_iter()
+            .map(|value| (name.clone(), value.to_string())).collect::<Vec<_>>())
+        .collect();
+    Ok(HttpReply { status, headers, body: response.into_string().unwrap_or_default() })
+}
+
+#[cfg(any(windows, test))]
+fn url_scheme(url: &str) -> Option<String> {
+    url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase())
+}
+
+/// HTTPS Windows: curl.exe bawaan Windows di System32, bukan curl dari
+/// PATH (bisa apa saja). Kalau tidak ada, katakan apa adanya — tidak ada
+/// fallback diam-diam yang pura-pura aman.
 #[cfg(windows)]
-fn windows_tls() -> Option<Arc<ureq::native_tls::TlsConnector>> {
-    static CONNECTOR: std::sync::OnceLock<Option<Arc<ureq::native_tls::TlsConnector>>> =
-        std::sync::OnceLock::new();
-    CONNECTOR
-        .get_or_init(|| match ureq::native_tls::TlsConnector::new() {
-            Ok(connector) => Some(Arc::new(connector)),
-            Err(error) => {
-                eprintln!("nexoffice: TLS Windows (Schannel) tidak bisa dimulai: {error}");
-                None
+fn windows_curl_send(
+    url: &str, method: &str, headers: &[(String, String)], body: Option<&str>,
+    timeout: Duration,
+) -> Result<HttpReply, String> {
+    let root = std::env::var_os("SystemRoot").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let curl = root.join("System32").join("curl.exe");
+    if !curl.is_file() {
+        return Err(format!(
+            "curl.exe bawaan Windows tidak ketemu di {}. HTTPS di Windows memakai curl bawaan Windows 10/11; perbarui Windows-nya, atau pakai otak CLI/lokal dulu. Kuncinya tidak dikirim lewat program lain.",
+            curl.display()));
+    }
+    curl_send(&curl, url, method, headers, body, timeout)
+}
+
+/// Jalur curl-nya sendiri, dipisah dari pencarian curl.exe supaya bisa
+/// diuji utuh melawan mock lokal di platform mana pun yang punya curl.
+#[cfg(any(windows, test))]
+fn curl_send(
+    curl: &Path, url: &str, method: &str, headers: &[(String, String)],
+    body: Option<&str>, timeout: Duration,
+) -> Result<HttpReply, String> {
+    let mut method = method.to_ascii_uppercase();
+    if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
+        return Err(format!("Method HTTP {method} tidak didukung jalur HTTPS Windows."));
+    }
+    let mut url = url.to_string();
+    let mut headers = headers.to_vec();
+    // Berkas body hidup selama seluruh rantai pengalihan, lalu dihapus
+    // Drop-nya — juga saat error atau timeout.
+    let body_file = match body {
+        Some(text) => Some(temp_body(text)?),
+        None => None,
+    };
+    let mut send_body = body_file.is_some();
+    let deadline = Instant::now() + timeout;
+    for hop in 0..=5 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left < Duration::from_millis(50) {
+            return Err(format!("curl bawaan Windows timed out setelah {} detik", timeout.as_secs()));
+        }
+        let reply = curl_once(curl, &url, &method, &headers,
+            if send_body { body_file.as_ref().map(|file| file.0.as_path()) } else { None },
+            left)?;
+        if ![301, 302, 303, 307, 308].contains(&reply.status) { return Ok(reply); }
+        let Some(location) = reply.header("location").map(String::from) else { return Ok(reply) };
+        if hop == 5 {
+            return Err("terlalu banyak pengalihan (redirect) dari servernya".into());
+        }
+        let next = resolve_redirect(&url, &location)
+            .ok_or_else(|| format!("server mengalihkan ke alamat yang tidak bisa dibaca ({})", reply.status))?;
+        match (url_scheme(&url).as_deref(), url_scheme(&next).as_deref()) {
+            (Some("https"), Some("https")) | (Some("http"), Some("http" | "https")) => {}
+            (Some("https"), _) => return Err(
+                "server mencoba mengalihkan HTTPS turun ke alamat yang tidak aman; pengalihannya ditolak".into()),
+            _ => return Err("server mengalihkan ke protokol yang tidak didukung".into()),
+        }
+        if url_origin(&next) != url_origin(&url) {
+            // Pindah origin: kunci dan header sendiri tidak ikut.
+            headers.retain(|(key, _)| ["content-type", "accept", "mcp-protocol-version"]
+                .contains(&key.to_ascii_lowercase().as_str()));
+        }
+        if reply.status == 303 || ((reply.status == 301 || reply.status == 302) && method == "POST") {
+            method = "GET".into();
+            send_body = false;
+            headers.retain(|(key, _)| !key.eq_ignore_ascii_case("content-type"));
+        }
+        url = next;
+    }
+    unreachable!("rantai pengalihan selalu kembali atau error di hop terakhir")
+}
+
+#[cfg(any(windows, test))]
+fn split_url(url: &str) -> Option<(String, String, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() { return None; }
+    Some((scheme.to_ascii_lowercase(), authority.to_string(), path.to_string()))
+}
+
+#[cfg(any(windows, test))]
+fn url_origin(url: &str) -> String {
+    match split_url(url) {
+        Some((scheme, authority, _)) => {
+            let host = authority.rsplit('@').next().unwrap_or(&authority);
+            format!("{scheme}://{}", host.to_ascii_lowercase())
+        }
+        None => url.to_ascii_lowercase(),
+    }
+}
+
+/// Location pengalihan jadi URL mutlak: mutlak, //host, /path, ?query,
+/// atau relatif terhadap folder path sekarang. Fragment dibuang.
+#[cfg(any(windows, test))]
+fn resolve_redirect(current: &str, location: &str) -> Option<String> {
+    let location = location.trim().split('#').next().unwrap_or("").replace(' ', "%20");
+    if location.is_empty() || location.chars().any(|c| c.is_control()) { return None; }
+    if let Some((scheme, _)) = location.split_once("://") {
+        if !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+            return Some(location);
+        }
+        return None;
+    }
+    let (scheme, authority, path) = split_url(current)?;
+    if let Some(rest) = location.strip_prefix("//") {
+        return Some(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{location}"));
+    }
+    let path_only = path.split('?').next().unwrap_or("/");
+    if location.starts_with('?') {
+        return Some(format!("{scheme}://{authority}{path_only}{location}"));
+    }
+    let folder = &path_only[..=path_only.rfind('/').unwrap_or(0)];
+    Some(format!("{scheme}://{authority}{folder}{location}"))
+}
+
+/// Berkas sementara isi body; terhapus saat Drop. Folder sementara
+/// Windows itu per-pengguna, dan isinya prompt/gambar — kunci tidak
+/// pernah menyentuh disk, ia lewat stdin.
+#[cfg(any(windows, test))]
+struct TempBody(PathBuf);
+#[cfg(any(windows, test))]
+impl Drop for TempBody {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+#[cfg(any(windows, test))]
+fn temp_body(body: &str) -> Result<TempBody, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..20 {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos()).unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "nexoffice-https-{}-{}-{stamp}.tmp",
+            std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                let guard = TempBody(path);
+                file.write_all(body.as_bytes())
+                    .map_err(|e| format!("tidak bisa menulis berkas sementara untuk HTTPS: {e}"))?;
+                return Ok(guard);
             }
-        })
-        .clone()
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("tidak bisa membuat berkas sementara untuk HTTPS: {error}")),
+        }
+    }
+    Err("tidak bisa membuat berkas sementara untuk HTTPS".into())
+}
+
+/// Nilai config curl dalam tanda kutip: curl membaca \\ dan \" sebagai
+/// escape, sisanya apa adanya.
+#[cfg(any(windows, test))]
+fn curl_quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Seluruh config satu panggilan curl. Opsi-opsinya sengaja tua semua
+/// (ada di curl Windows 10 paling awal sekalipun), dan tidak ada satu pun
+/// yang mematikan verifikasi sertifikat.
+#[cfg(any(windows, test))]
+fn curl_config(
+    url: &str, method: &str, headers: &[(String, String)],
+    body_file: Option<&Path>, timeout: Duration,
+) -> Result<String, String> {
+    let scheme = url_scheme(url).filter(|s| s == "https" || s == "http")
+        .ok_or_else(|| "URL-nya harus http atau https.".to_string())?;
+    if url.chars().any(|c| c.is_control() || c == ' ') {
+        return Err("URL-nya mengandung spasi atau karakter kontrol.".into());
+    }
+    let mut lines = vec![
+        "silent".to_string(),
+        "show-error".to_string(),
+        "compressed".to_string(),
+        "dump-header = \"-\"".to_string(),
+        "proxy = \"\"".to_string(),
+        format!("proto = {}", curl_quoted(&format!("={scheme}"))),
+        format!("max-time = \"{:.3}\"", timeout.as_secs_f64()),
+        format!("user-agent = {}", curl_quoted(&format!("nexoffice/{VERSION}"))),
+        format!("request = {}", curl_quoted(method)),
+        format!("url = {}", curl_quoted(url)),
+    ];
+    if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case("expect")) {
+        // Tanpa ini curl menunggu 100-continue untuk body besar.
+        lines.push("header = \"Expect:\"".to_string());
+    }
+    for (key, value) in headers {
+        // curl yang menghitung panjang dan framing-nya sendiri.
+        if key.eq_ignore_ascii_case("content-length") || key.eq_ignore_ascii_case("transfer-encoding") {
+            continue;
+        }
+        let token = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric()
+            || "!#$%&'*+-.^_`|~".contains(c));
+        if !token || value.chars().any(|c| c == '\r' || c == '\n' || c == '\0') {
+            return Err(format!("Header \"{}\" tidak valid.", cut(key, 60)));
+        }
+        // "Nama:" di curl artinya hapus header; nilai kosong itu "Nama;".
+        let line = if value.is_empty() { format!("{key};") } else { format!("{key}: {value}") };
+        lines.push(format!("header = {}", curl_quoted(&line)));
+    }
+    if let Some(path) = body_file {
+        lines.push(format!("data-binary = {}", curl_quoted(&format!("@{}", path.display()))));
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
+/// Baca sampai habis tetapi simpan paling banyak `limit`, supaya balasan
+/// raksasa tidak menelan memori dan curl tidak macet di pipa penuh.
+#[cfg(any(windows, test))]
+fn read_capped(mut source: impl Read, limit: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut over = false;
+    let mut buffer = [0u8; 16384];
+    loop {
+        match source.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = limit.saturating_sub(out.len());
+                out.extend_from_slice(&buffer[..n.min(room)]);
+                if n > room { over = true; }
+            }
+        }
+    }
+    (out, over)
+}
+
+/// Header + body dari `dump-header = "-"`. Blok 1xx (100 Continue, 103)
+/// dilewati; body sesudah blok terakhir apa adanya, termasuk baris kosong
+/// di dalamnya.
+#[cfg(any(windows, test))]
+fn parse_curl_reply(bytes: &[u8]) -> Result<HttpReply, String> {
+    let mut rest = bytes;
+    loop {
+        let (head, tail) = match rest.windows(4).position(|w| w == b"\r\n\r\n") {
+            Some(at) => (&rest[..at], &rest[at + 4..]),
+            None => match rest.windows(2).position(|w| w == b"\n\n") {
+                Some(at) => (&rest[..at], &rest[at + 2..]),
+                None => return Err("balasan server tidak punya header HTTP yang lengkap".into()),
+            },
+        };
+        let text = String::from_utf8_lossy(head);
+        let mut lines = text.lines();
+        let first = lines.next().unwrap_or("");
+        let status: u16 = first.strip_prefix("HTTP/")
+            .and_then(|rest| rest.split_whitespace().nth(1))
+            .and_then(|code| code.parse().ok())
+            .ok_or_else(|| format!("balasan server tidak terbaca ({})", cut(first, 80)))?;
+        if (100..200).contains(&status) && status != 101 { rest = tail; continue; }
+        let headers = lines.filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            Some((key.trim().to_string(), value.trim().to_string()))
+        }).collect();
+        return Ok(HttpReply { status, headers, body: String::from_utf8_lossy(tail).into_owned() });
+    }
+}
+
+/// Pesan error curl tanpa nilai header, URL, atau token Bearer di dalamnya.
+#[cfg(any(windows, test))]
+fn curl_error(text: &str, url: &str, headers: &[(String, String)]) -> String {
+    let mut safe = text.trim().replace(url, "[url]");
+    for (_, value) in headers {
+        if value.len() >= 4 { safe = safe.replace(value.as_str(), "[disembunyikan]"); }
+    }
+    cut(&redact_bearer(&safe), 400)
+}
+
+#[cfg(any(windows, test))]
+fn curl_once(
+    curl: &Path, url: &str, method: &str, headers: &[(String, String)],
+    body_file: Option<&Path>, timeout: Duration,
+) -> Result<HttpReply, String> {
+    let config = curl_config(url, method, headers, body_file, timeout)?;
+    let mut command = Command::new(curl);
+    // -q harus pertama: .curlrc pengguna tidak ikut terbaca. Selain itu
+    // tidak ada argumen — URL dan kunci semuanya di config stdin.
+    command.args(["-q", "--config", "-"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn()
+        .map_err(|e| format!("curl bawaan Windows tidak bisa dijalankan: {e}"))?;
+    let mut stdin = child.stdin.take().expect("stdin curl");
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(config.as_bytes());
+    });
+    let stdout = child.stdout.take().expect("stdout curl");
+    let stderr = child.stderr.take().expect("stderr curl");
+    let out_thread = std::thread::spawn(move || read_capped(stdout, 32_000_000));
+    let err_thread = std::thread::spawn(move || read_capped(stderr, 64_000));
+    // max-time curl yang menjaga waktunya; ini jaring pengaman kalau
+    // prosesnya sendiri macet di luar jangkauan max-time.
+    let deadline = Instant::now() + timeout + Duration::from_secs(5);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(error) => return Err(format!("curl bawaan Windows hilang di tengah jalan: {error}")),
+        }
+    };
+    let _ = writer.join();
+    let (out, over) = out_thread.join().unwrap_or_default();
+    let (err, _) = err_thread.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(format!("curl bawaan Windows timed out setelah {} detik", timeout.as_secs()));
+    };
+    if !status.success() {
+        let message = curl_error(&String::from_utf8_lossy(&err), url, headers);
+        return Err(if message.is_empty() {
+            format!("curl bawaan Windows berhenti dengan kode {}", status.code().unwrap_or(-1))
+        } else { message });
+    }
+    if over {
+        return Err("balasan server lebih besar dari 32 MB; panggilan dihentikan".into());
+    }
+    parse_curl_reply(&out)
 }
 
 /// Satu panggilan HTTP JSON; error provider diterjemahkan apa adanya,
@@ -920,18 +1324,10 @@ fn fetch_json(
     url: &str, method: &str, headers: &[(String, String)], body: Option<&V>,
     timeout: Duration, label: &str, secret: &str,
 ) -> Res<V> {
-    let agent = http_agent(timeout);
-    let mut request = agent.request(method, url);
-    for (key, value) in headers { request = request.set(key, value); }
-    let outcome = match body {
-        Some(value) => request.send_string(&value.to_string()),
-        None => request.call(),
-    };
-    let (status, text) = match outcome {
-        Ok(response) => (response.status(), response.into_string().unwrap_or_default()),
-        Err(ureq::Error::Status(code, response)) => (code, response.into_string().unwrap_or_default()),
-        Err(error) => return Err(HttpError(0, error.to_string())),
-    };
+    let payload = body.map(|value| value.to_string());
+    let reply = http_send(url, method, headers, payload.as_deref(), timeout)
+        .map_err(|error| HttpError(0, error))?;
+    let (status, text) = (reply.status, reply.body);
     let parsed: V = serde_json::from_str(&text).unwrap_or(V::Null);
     if !(200..300).contains(&status) {
         let raw = parsed["error"]["message"].as_str()
@@ -1917,28 +2313,27 @@ impl App {
         let mut next_id = 1i64;
         let post = move |payload: &V, timeout: Duration,
                              session_id: &mut String| -> Result<String, String> {
-            let agent = http_agent(timeout);
-            let mut request = agent.post(&url)
-                .set("Content-Type", "application/json")
-                .set("Accept", "application/json, text/event-stream")
-                .set("MCP-Protocol-Version", MCP_PROTOCOL_VERSION);
-            for (key, value) in &extra { request = request.set(key, value); }
-            if !token.is_empty() { request = request.set("Authorization", &format!("Bearer {token}")); }
-            if !session_id.is_empty() { request = request.set("Mcp-Session-Id", session_id); }
-            match request.send_string(&payload.to_string()) {
-                Ok(response) => {
-                    if let Some(id) = response.header("mcp-session-id") { *session_id = id.to_string(); }
-                    Ok(response.into_string().unwrap_or_default())
+            let mut headers = vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Accept".to_string(), "application/json, text/event-stream".to_string()),
+                ("MCP-Protocol-Version".to_string(), MCP_PROTOCOL_VERSION.to_string()),
+            ];
+            headers.extend(extra.iter().cloned());
+            if !token.is_empty() { headers.push(("Authorization".into(), format!("Bearer {token}"))); }
+            if !session_id.is_empty() { headers.push(("Mcp-Session-Id".into(), session_id.clone())); }
+            match http_send(&url, "POST", &headers, Some(&payload.to_string()), timeout) {
+                Ok(reply) if reply.status >= 400 => {
+                    Err(format!("server MCP HTTP menolak ({}){}", reply.status,
+                        if reply.body.trim().is_empty() { String::new() }
+                        else { format!(": {}", cut(reply.body.trim(), 400)) }))
                 }
-                Err(ureq::Error::Status(code, response)) => {
-                    let text = response.into_string().unwrap_or_default();
-                    Err(format!("server MCP HTTP menolak ({code}){}",
-                        if text.trim().is_empty() { String::new() }
-                        else { format!(": {}", cut(text.trim(), 400)) }))
+                Ok(reply) => {
+                    if let Some(id) = reply.header("mcp-session-id") { *session_id = id.to_string(); }
+                    Ok(reply.body)
                 }
-                Err(error) => Err(if error.to_string().to_lowercase().contains("timed out") {
+                Err(error) => Err(if error.to_lowercase().contains("timed out") {
                     "server MCP HTTP terlalu lama menjawab".into()
-                } else { error.to_string() }),
+                } else { error }),
             }
         };
         let request = move |method: &str, params: V, timeout: Duration| -> Result<V, String> {
@@ -4869,5 +5264,236 @@ mod tests {
             .expect("ada");
         assert_eq!(request.tool, "read_file");
         assert!(parse_tool_request("jawaban biasa").is_none());
+    }
+
+    /* ----- jalur HTTPS Windows (curl), diuji melawan mock lokal ----- */
+
+    #[test]
+    fn config_curl_aman_dan_terescape() {
+        let headers = vec![
+            ("Authorization".to_string(), "Bearer rahasia-123".to_string()),
+            ("x-api-key".to_string(), "a\"b\\c".to_string()),
+            ("Content-Length".to_string(), "999".to_string()),
+            ("X-Kosong".to_string(), String::new()),
+        ];
+        let config = curl_config("https://api.contoh.com/v1/chat", "POST", &headers,
+            Some(Path::new(r"C:\Users\a b\AppData\Local\Temp\body.tmp")),
+            Duration::from_secs(30)).expect("config");
+        assert!(config.contains("proto = \"=https\""));
+        assert!(config.contains(r#"header = "x-api-key: a\"b\\c""#), "{config}");
+        assert!(config.contains("header = \"X-Kosong;\""));
+        assert!(config.contains(r#"data-binary = "@C:\\Users\\a b\\AppData\\Local\\Temp\\body.tmp""#));
+        assert!(!config.contains("Content-Length"));
+        assert!(!config.contains("insecure"));
+        // Suntikan header dan URL nakal ditolak sebelum curl jalan.
+        assert!(curl_config("https://a.com", "GET",
+            &[("X".into(), "a\r\nJahat: 1".into())], None, Duration::from_secs(5)).is_err());
+        assert!(curl_config("https://a.com/ada spasi", "GET", &[], None,
+            Duration::from_secs(5)).is_err());
+        assert!(curl_config("file:///etc/passwd", "GET", &[], None,
+            Duration::from_secs(5)).is_err());
+        // Error curl tidak membawa kunci atau URL.
+        let safe = curl_error("curl: (6) https://a.com/x Bearer rahasia-123 gagal",
+            "https://a.com/x", &headers);
+        assert!(!safe.contains("rahasia-123") && !safe.contains("https://a.com/x"), "{safe}");
+    }
+
+    #[test]
+    fn balasan_curl_dibaca() {
+        let reply = parse_curl_reply(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nMcp-Session-Id: sesi-9\r\nContent-Type: application/json\r\n\r\n{\"a\":1}\r\n\r\nsisa")
+            .expect("balasan");
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("mcp-session-id"), Some("sesi-9"));
+        assert_eq!(reply.body, "{\"a\":1}\r\n\r\nsisa");
+        let h2 = parse_curl_reply(b"HTTP/2 401 \r\ncontent-type: application/json\r\n\r\n{}")
+            .expect("h2");
+        assert_eq!(h2.status, 401);
+        assert!(parse_curl_reply(b"bukan http").is_err());
+    }
+
+    #[test]
+    fn pengalihan_diresolusi() {
+        let now = "https://api.contoh.com/v1/chat?x=1";
+        assert_eq!(resolve_redirect(now, "/v2/chat").as_deref(),
+            Some("https://api.contoh.com/v2/chat"));
+        assert_eq!(resolve_redirect(now, "models").as_deref(),
+            Some("https://api.contoh.com/v1/models"));
+        assert_eq!(resolve_redirect(now, "?x=2").as_deref(),
+            Some("https://api.contoh.com/v1/chat?x=2"));
+        assert_eq!(resolve_redirect(now, "//lain.com/a#f").as_deref(),
+            Some("https://lain.com/a"));
+        assert_eq!(resolve_redirect(now, "https://lain.com/b").as_deref(),
+            Some("https://lain.com/b"));
+        assert_ne!(url_origin(now), url_origin("https://api.contoh.com:8443/v1"));
+        assert_eq!(url_origin("HTTPS://API.Contoh.com/v1"), "https://api.contoh.com");
+    }
+
+    struct SeenRequest { line: String, headers: Vec<(String, String)>, body: String }
+    impl SeenRequest {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        }
+    }
+    fn mock_reply(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+        for (key, value) in headers { out += &format!("{key}: {value}\r\n"); }
+        let mut bytes = (out + "\r\n").into_bytes();
+        bytes.extend_from_slice(body);
+        bytes
+    }
+    /// Server mock sekali jalan per balasan; mencatat permintaan aslinya.
+    fn mock_http(responses: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<SeenRequest>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("mock");
+        let url = format!("http://{}", listener.local_addr().expect("alamat"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut reader = BufReader::new(stream.try_clone().expect("klon"));
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let mut headers = Vec::new();
+                loop {
+                    let mut text = String::new();
+                    if reader.read_line(&mut text).unwrap_or(0) == 0 || text.trim().is_empty() { break; }
+                    if let Some((key, value)) = text.split_once(':') {
+                        headers.push((key.trim().to_string(), value.trim().to_string()));
+                    }
+                }
+                let length: usize = headers.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+                let mut body = vec![0u8; length];
+                let _ = reader.read_exact(&mut body);
+                recorded.lock().expect("catatan").push(SeenRequest {
+                    line: line.trim().to_string(), headers,
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                });
+                let _ = stream.write_all(&response);
+                let _ = stream.flush();
+            }
+        });
+        (url, seen)
+    }
+    fn curl_ada() -> bool {
+        Command::new("curl").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
+    }
+
+    #[test]
+    fn curl_mock_provider_utuh() {
+        if !curl_ada() { return; }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all("{\"ok\":true,\"teks\":\"héllo\"}".as_bytes()).expect("gzip");
+        let zipped = encoder.finish().expect("gzip selesai");
+        let (url, seen) = mock_http(vec![
+            mock_reply("200 OK", &[("Content-Type", "application/json"),
+                ("Content-Encoding", "gzip"), ("Mcp-Session-Id", "sesi-123")], &zipped),
+            mock_reply("401 Unauthorized", &[("Content-Type", "application/json")],
+                b"{\"error\":{\"message\":\"kunci salah\"}}"),
+        ]);
+        let body = format!("{{\"prompt\":\"a\\\"b\\\\c é {}\"}}", "y".repeat(200_000));
+        let headers = vec![
+            ("Authorization".to_string(), "Bearer rahasia-123".to_string()),
+            ("x-api-key".to_string(), "a\"b\\c".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        let reply = curl_send(Path::new("curl"), &format!("{url}/v1/chat?k=1"), "POST",
+            &headers, Some(&body), Duration::from_secs(10)).expect("panggilan curl");
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("mcp-session-id"), Some("sesi-123"));
+        assert_eq!(reply.body, "{\"ok\":true,\"teks\":\"héllo\"}");
+        {
+            let seen = seen.lock().expect("catatan");
+            let first = &seen[0];
+            assert!(first.line.starts_with("POST /v1/chat?k=1"), "{}", first.line);
+            assert_eq!(first.header("authorization"), Some("Bearer rahasia-123"));
+            assert_eq!(first.header("x-api-key"), Some("a\"b\\c"));
+            assert_eq!(first.body, body);
+            assert!(first.header("expect").is_none());
+        }
+        // Status error kembali sebagai balasan, bukan kegagalan jaringan,
+        // supaya pesan provider-nya tetap sampai ke pengguna.
+        let denied = curl_send(Path::new("curl"), &format!("{url}/v1/chat"), "POST",
+            &headers, Some("{}"), Duration::from_secs(10)).expect("401 tetap balasan");
+        assert_eq!(denied.status, 401);
+        assert!(denied.body.contains("kunci salah"));
+    }
+
+    #[test]
+    fn curl_pengalihan_aman() {
+        if !curl_ada() { return; }
+        let headers = vec![
+            ("Authorization".to_string(), "Bearer rahasia-123".to_string()),
+            ("x-api-key".to_string(), "kunci-456".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        // 307 satu origin: method, body, dan kunci ikut.
+        let (url, seen) = mock_http(vec![
+            mock_reply("307 Temporary Redirect", &[("Location", "/baru")], b""),
+            mock_reply("200 OK", &[], b"sampai"),
+        ]);
+        let reply = curl_send(Path::new("curl"), &format!("{url}/lama"), "POST",
+            &headers, Some("{\"a\":1}"), Duration::from_secs(10)).expect("307");
+        assert_eq!(reply.body, "sampai");
+        {
+            let seen = seen.lock().expect("catatan");
+            assert!(seen[1].line.starts_with("POST /baru"), "{}", seen[1].line);
+            assert_eq!(seen[1].header("authorization"), Some("Bearer rahasia-123"));
+            assert_eq!(seen[1].body, "{\"a\":1}");
+        }
+        // Pindah origin (port lain): kunci dibuang, body dan jenisnya tetap.
+        let (other, other_seen) = mock_http(vec![mock_reply("200 OK", &[], b"seberang")]);
+        let (url, _) = mock_http(vec![
+            mock_reply("307 Temporary Redirect", &[("Location", &format!("{other}/mcp"))], b""),
+        ]);
+        let reply = curl_send(Path::new("curl"), &format!("{url}/mcp"), "POST",
+            &headers, Some("{\"a\":1}"), Duration::from_secs(10)).expect("lintas origin");
+        assert_eq!(reply.body, "seberang");
+        {
+            let seen = other_seen.lock().expect("catatan");
+            assert!(seen[0].header("authorization").is_none());
+            assert!(seen[0].header("x-api-key").is_none());
+            assert_eq!(seen[0].header("content-type"), Some("application/json"));
+            assert_eq!(seen[0].body, "{\"a\":1}");
+        }
+        // 303: jadi GET tanpa body.
+        let (url, seen) = mock_http(vec![
+            mock_reply("303 See Other", &[("Location", "/hasil")], b""),
+            mock_reply("200 OK", &[], b"hasil"),
+        ]);
+        curl_send(Path::new("curl"), &format!("{url}/kirim"), "POST",
+            &headers, Some("{\"a\":1}"), Duration::from_secs(10)).expect("303");
+        let seen = seen.lock().expect("catatan");
+        assert!(seen[1].line.starts_with("GET /hasil"), "{}", seen[1].line);
+        assert!(seen[1].body.is_empty());
+    }
+
+    #[test]
+    fn curl_timeout_dan_gagal_sambung() {
+        if !curl_ada() { return; }
+        let headers = vec![("Authorization".to_string(), "Bearer rahasia-123".to_string())];
+        // Server yang diam: max-time curl yang memutus, pesannya "timed out"
+        // supaya pemanggil menerjemahkannya jadi "terlalu lama menjawab".
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("mock diam");
+        let url = format!("http://{}", listener.local_addr().expect("alamat"));
+        std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        let error = curl_send(Path::new("curl"), &url, "GET", &headers, None,
+            Duration::from_millis(400)).err().expect("harus timeout");
+        assert!(error.to_lowercase().contains("timed out"), "{error}");
+        assert!(!error.contains("rahasia-123"));
+        // Tidak ada yang mendengarkan: error jelas, tanpa kunci.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port bebas");
+        let url = format!("http://{}", listener.local_addr().expect("alamat"));
+        drop(listener);
+        let error = curl_send(Path::new("curl"), &url, "GET", &headers, None,
+            Duration::from_secs(5)).err().expect("harus gagal sambung");
+        assert!(!error.contains("rahasia-123"), "{error}");
     }
 }

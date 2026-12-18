@@ -37,10 +37,16 @@ can be set through environment variables or a `.env` file (see
 
 ### Windows without Visual Studio (GNU toolchain)
 
-No multi-gigabyte Visual Studio, and no MinGW/gcc either. Since v0.1.1,
-HTTPS on Windows uses Windows' own TLS (Schannel), so the build never
-touches a C compiler — v0.1.0 failed here with
-`failed to find tool "gcc.exe"` because ring/rustls needs one.
+No multi-gigabyte Visual Studio, and no MinGW, gcc, or dlltool to install
+either. Since v0.1.2 the Windows binary carries no TLS stack at all: HTTPS
+goes through Windows' own `curl.exe` (System32, present since Windows 10
+1803 and in every Windows 11), local HTTP stays direct. The two versions
+before it failed on exactly this minimal profile — v0.1.0 with
+`failed to find tool "gcc.exe"` because ring/rustls needs a C compiler,
+v0.1.1 with `error calling dlltool 'dlltool.exe'` because the Schannel
+binding (raw-dylib) needs MinGW's dlltool. The final linker comes from
+rustup's own rust-mingw component, which the minimal profile includes, so
+there is nothing to install yourself.
 
 1. Download `rustup-init.exe` from [rustup.rs](https://rustup.rs). If
    SmartScreen warns, click **More info** then **Run anyway** — as long as
@@ -66,8 +72,19 @@ The first build downloads crates and takes a while, once. After that it is
 just `cargo run --release` again, or `target\release\nexoffice.exe`
 directly. Open <http://127.0.0.1:4173>.
 
-If a v0.1.0 build failed before, just `git pull` and run
-`cargo run --release` again; nothing needs deleting.
+If a v0.1.0 or v0.1.1 build failed before, just `git pull` and run
+`cargo run --release` again; nothing needs deleting. If the linker itself
+is what is missing, run
+`rustup toolchain install stable-x86_64-pc-windows-gnu` again — the linker
+component is rustup's own.
+
+The curl path, safety-wise: no shell, the URL and keys go in through a
+config on stdin (never process arguments, so they do not show in process
+lists), `.curlrc` is not read, certificate verification stays on, HTTPS
+may not redirect down to HTTP, cross-origin redirects drop key headers,
+and the body goes through a per-user temporary file that is deleted right
+away. If `curl.exe` is not found, HTTPS stops with a clear message — keys
+are not sent through some other program.
 
 The office starts empty. Add employees from the character library (a robot
 plus 7 characters, no built-in job descriptions) or upload your own image,
@@ -80,12 +97,12 @@ nexoffice binary. The `office.json` and `config.json` formats are the same,
 and this was tested (mexoffice employees, memory, and notes load in
 nexoffice).
 
-## What v0.1.1 includes
+## What v0.1.2 includes
 
-v0.1.1 is one fix: the Windows build no longer needs a C compiler
-(Windows' own Schannel TLS instead of ring/rustls), so the GNU toolchain
-without Visual Studio can build it. Features and data are the same as
-v0.1.0.
+v0.1.2 is one fix, following up v0.1.1, which still failed: the minimal
+Windows GNU build needs no gcc, dlltool, MinGW, or Visual Studio, because
+Schannel/native-tls is gone and Windows HTTPS goes through Windows' own
+`curl.exe`. Features and data are the same as v0.1.0.
 
 The API contract matches mexoffice v0.3.15, so the features match:
 
@@ -125,14 +142,14 @@ The API contract matches mexoffice v0.3.15, so the features match:
 
 Measured on the same machine (Linux x86_64, 2026-12-18):
 
-| | mexoffice v0.3.15 (Node) | nexoffice v0.1.1 (Rust) |
+| | mexoffice v0.3.15 (Node) | nexoffice v0.1.2 (Rust) |
 |---|---|---|
 | What the user runs | Node ≥18 + a 3.2 MB folder | one 4.76 MB binary |
 | Runtime to install | Node (the Node binary itself is ~121 MB) | none |
 | Start until answering | 105–135 ms | ~7 ms |
 | UI | same | same (embedded in the binary) |
 | Data | local `data/` JSON | same format, movable |
-| Automated checks | 313 | 56 end-to-end + 6 unit tests |
+| Automated checks | 313 | 56 end-to-end + 12 unit tests |
 
 What you actually feel: no Node to install, a much faster start, and one
 file to share. How fast employees answer is still up to the provider or
@@ -142,7 +159,7 @@ sharpness are the same as before.
 
 ## Not at parity / not yet proven
 
-Honest limits of this v0.1.1:
+Honest limits of this v0.1.2:
 
 - **Fewer tests.** `scripts/verify.mjs` runs a clean copy of the binary and
   checks 56 things end to end against local mocks (OpenAI-compatible,
@@ -158,12 +175,17 @@ Honest limits of this v0.1.1:
   Scanned PDFs are still never made up.
 - **The binary has only been run and tested on Linux.** Windows/macOS code
   exists (CLIs via `cmd /C`, per-platform OpenBot folder). For Windows,
-  v0.1.1 is proven to compile fully for `x86_64-pc-windows-gnu` with no
-  ring/cc/C compiler (that target's `cargo tree` is clean: TLS is Windows'
-  own Schannel), but the Windows binary has never been run on a real
-  Windows machine — the first build and run on a Windows laptop is still
-  the real proof. Non-Windows platforms still use rustls, so Linux/macOS
-  builds still use their toolchain's normal C compiler.
+  For v0.1.2, `cargo tree --target x86_64-pc-windows-gnu` is clean of
+  ring/cc/schannel/native-tls, `cargo check` for that target passes, every
+  crate compiles with no MinGW tools present, and the Windows exe was
+  cross-linked from Linux (LLD plus rust-mingw's import libraries; on a
+  Windows laptop the linker is rustup's own). The curl path is tested end
+  to end against local mocks — secret headers, large bodies, gzip, error
+  statuses, same- and cross-origin redirects, timeouts — but with Linux
+  curl, not a real Windows `curl.exe`, and the Windows binary has never
+  been run on a real Windows machine. The first build and run on a Windows
+  laptop is still the real proof. Non-Windows platforms still use rustls,
+  so Linux/macOS builds still use their toolchain's normal C compiler.
 - **The HTTP server is small on purpose**: one connection per request, no
   keep-alive, no chunked bodies. Enough for a local browser, not a general
   server.
