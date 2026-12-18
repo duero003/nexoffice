@@ -1,21 +1,71 @@
-MIT License
+nexoffice — Lisensi Penggunaan Sendiri
+Copyright (c) 2026 mex (duero003)
 
-Copyright (c) 2026 duero003
+BAHASA INDONESIA
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Kamu boleh:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Mengunduh dan memakai nexoffice untuk diri sendiri atau kebutuhan
+   internal organisasimu sendiri.
+2. Mengubah salinanmu untuk kebutuhanmu sendiri.
+3. Membuat fork repo resmi untuk penggunaanmu sendiri, selama file
+   lisensi ini tetap disertakan.
+4. Membagikan tautan ke repo resmi nexoffice.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Kamu tidak boleh:
+
+1. Menjual nexoffice, salinannya, atau versi modifikasinya.
+2. Menyewakan, melisensikan ulang, atau mengenakan biaya untuk akses ke
+   nexoffice atau versi modifikasinya.
+3. Memasukkan nexoffice, karakter, atau aset visualnya ke dalam produk,
+   paket aset, atau layanan berbayar.
+4. Mendistribusikan ulang salinan atau versi modifikasi di luar fork
+   untuk penggunaan sendiri tanpa izin tertulis dari pemegang hak cipta.
+5. Menghapus pemberitahuan hak cipta atau lisensi ini.
+
+Karakter dan aset visual yang disertakan hanya boleh dipakai sebagai
+bagian dari nexoffice berdasarkan lisensi ini. Hak yang tidak secara
+jelas diberikan di atas tetap milik pemegang hak cipta.
+
+Perangkat lunak ini disediakan "sebagaimana adanya", tanpa jaminan apa
+pun. Pemegang hak cipta tidak bertanggung jawab atas kerusakan, kehilangan
+data, biaya provider AI, atau kerugian lain yang timbul dari penggunaannya.
+Kamu bertanggung jawab atas API key, data, dan biaya layanan pihak ketiga
+yang kamu hubungkan.
+
+Dependency pihak ketiga tetap tunduk pada lisensi masing-masing.
+
+---
+
+ENGLISH
+
+You may:
+
+1. Download and use nexoffice for yourself or for your own organization's
+   internal needs.
+2. Modify your copy for your own needs.
+3. Fork the official repository for your own use, as long as this license
+   file remains included.
+4. Share a link to the official nexoffice repository.
+
+You may not:
+
+1. Sell nexoffice, a copy of it, or a modified version of it.
+2. Rent it out, sublicense it, or charge for access to nexoffice or a
+   modified version of it.
+3. Include nexoffice, its characters, or its visual assets in a paid
+   product, asset pack, or service.
+4. Redistribute a copy or modified version beyond a fork for your own use
+   without written permission from the copyright holder.
+5. Remove this copyright or license notice.
+
+The included characters and visual assets may only be used as part of
+nexoffice under this license. All rights not expressly granted above are
+reserved by the copyright holder.
+
+This software is provided "as is", without warranty of any kind. The
+copyright holder is not liable for damage, data loss, AI provider charges,
+or other losses arising from its use. You are responsible for the API keys,
+data, and third-party service costs you connect.
+
+Third-party dependencies remain subject to their own licenses.

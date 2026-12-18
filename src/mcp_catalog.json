@@ -1,0 +1,463 @@
+[
+  {
+    "id": "filesystem",
+    "name": "Filesystem",
+    "category": "Lokal",
+    "publisher": "Resmi",
+    "description": "Baca, tulis, dan cari file, hanya di folder yang kamu pilih.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-filesystem"
+    ],
+    "fields": [
+      {
+        "id": "folder",
+        "label": "Folder yang boleh diakses",
+        "kind": "text",
+        "required": true,
+        "target": "arg",
+        "placeholder": "/Users/kamu/Proyek",
+        "help": "Satu folder saja. Server ini tidak bisa keluar dari folder itu."
+      }
+    ],
+    "note": "Server referensi resmi MCP. Butuh Node.js; npx mengunduh paketnya saat pertama dipakai."
+  },
+  {
+    "id": "fetch",
+    "name": "Fetch",
+    "category": "Web",
+    "publisher": "Resmi",
+    "description": "Ambil satu halaman web dan ubah jadi teks bersih untuk dibaca karyawan.",
+    "transport": "stdio",
+    "command": "uvx",
+    "args": [
+      "mcp-server-fetch"
+    ],
+    "fields": [],
+    "note": "Server referensi resmi MCP. Butuh uv (perintah uvx) terpasang di komputer ini."
+  },
+  {
+    "id": "git",
+    "name": "Git",
+    "category": "Kode",
+    "publisher": "Resmi",
+    "description": "Status, diff, log, dan commit di satu repository Git lokal.",
+    "transport": "stdio",
+    "command": "uvx",
+    "args": [
+      "mcp-server-git"
+    ],
+    "fields": [
+      {
+        "id": "repository",
+        "label": "Folder repository",
+        "kind": "text",
+        "required": true,
+        "target": "argFlag",
+        "flag": "--repository",
+        "placeholder": "/Users/kamu/Proyek/repo",
+        "help": "Folder yang berisi .git. Commit dan perubahan lain tetap lewat kartu izin."
+      }
+    ],
+    "note": "Server referensi resmi MCP. Butuh uv (perintah uvx) dan Git terpasang."
+  },
+  {
+    "id": "memory",
+    "name": "Memory",
+    "category": "Lokal",
+    "publisher": "Resmi",
+    "description": "Grafik pengetahuan lokal: fakta dan hubungan yang bertahan antar tugas.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-memory"
+    ],
+    "fields": [],
+    "note": "Server referensi resmi MCP. Datanya tinggal di folder data nexoffice."
+  },
+  {
+    "id": "sequential-thinking",
+    "name": "Sequential Thinking",
+    "category": "Lokal",
+    "publisher": "Resmi",
+    "description": "Memecah masalah sulit jadi langkah berpikir yang bisa direvisi.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@modelcontextprotocol/server-sequential-thinking"
+    ],
+    "fields": [],
+    "note": "Server referensi resmi MCP, tanpa akun dan tanpa kunci."
+  },
+  {
+    "id": "time",
+    "name": "Time",
+    "category": "Lokal",
+    "publisher": "Resmi",
+    "description": "Jam sekarang dan konversi zona waktu, supaya karyawan tidak menebak tanggal.",
+    "transport": "stdio",
+    "command": "uvx",
+    "args": [
+      "mcp-server-time"
+    ],
+    "fields": [
+      {
+        "id": "timezone",
+        "label": "Zona waktu lokal (boleh kosong)",
+        "kind": "text",
+        "required": false,
+        "target": "argFlag",
+        "flag": "--local-timezone",
+        "placeholder": "Asia/Jakarta",
+        "help": "Nama zona IANA, misalnya Asia/Jakarta. Kosong berarti zona komputer ini."
+      }
+    ],
+    "note": "Server referensi resmi MCP. Butuh uv (perintah uvx) terpasang."
+  },
+  {
+    "id": "playwright",
+    "name": "Playwright",
+    "category": "Web",
+    "publisher": "Resmi",
+    "description": "Browser sungguhan dari Microsoft: buka halaman, klik, isi formulir, cek hasilnya.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "@playwright/mcp@latest"
+    ],
+    "fields": [],
+    "note": "Butuh Node.js. Browsernya bisa membawa login di profilnya, jadi pasang hanya ke karyawan yang memang perlu."
+  },
+  {
+    "id": "context7",
+    "name": "Context7",
+    "category": "Kode",
+    "publisher": "Resmi",
+    "description": "Dokumentasi library versi terbaru dari Upstash, supaya kode tidak memakai API lama.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@upstash/context7-mcp"
+    ],
+    "fields": [
+      {
+        "id": "apiKey",
+        "label": "API key Context7 (boleh kosong)",
+        "kind": "secret",
+        "required": false,
+        "help": "Tanpa kunci tetap jalan dengan batas lebih kecil. Kunci gratis dari dashboard Context7 menaikkan batasnya.",
+        "target": "env",
+        "env": [
+          "CONTEXT7_API_KEY"
+        ]
+      }
+    ],
+    "note": "Paket resmi Upstash, jalan lokal lewat npx."
+  },
+  {
+    "id": "github",
+    "name": "GitHub",
+    "category": "Kode",
+    "publisher": "Resmi",
+    "description": "Repository, issue, pull request, dan pencarian kode GitHub.",
+    "transport": "http",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Personal access token GitHub",
+        "kind": "secret",
+        "required": true,
+        "help": "Buat fine-grained token di GitHub, Settings, Developer settings, Personal access tokens. Batasi ke repository yang perlu saja.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi GitHub. Jalur OAuth-nya belum bisa diselesaikan nexoffice, jadi preset ini memakai token."
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "category": "Kerja tim",
+    "publisher": "Resmi",
+    "description": "Cari, baca, dan ubah halaman serta database Notion yang dibagikan ke integrasimu.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@notionhq/notion-mcp-server"
+    ],
+    "remoteUrl": "https://mcp.notion.com/mcp",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Token integrasi Notion",
+        "kind": "secret",
+        "required": true,
+        "help": "Buat integrasi internal di notion.so/my-integrations, salin tokennya, lalu bagikan halaman yang boleh dibaca ke integrasi itu.",
+        "target": "env",
+        "env": [
+          "NOTION_TOKEN"
+        ]
+      }
+    ],
+    "note": "Remote resmi Notion hanya menerima login OAuth dan nexoffice belum bisa menyelesaikannya, jadi preset ini memakai paket lokal resmi Notion dengan token integrasi."
+  },
+  {
+    "id": "linear",
+    "name": "Linear",
+    "category": "Kerja tim",
+    "publisher": "Resmi",
+    "description": "Issue, proyek, dan cycle Linear timmu.",
+    "transport": "http",
+    "url": "https://mcp.linear.app/mcp",
+    "fields": [
+      {
+        "id": "token",
+        "label": "API key Linear",
+        "kind": "secret",
+        "required": true,
+        "help": "Buat personal API key di Linear, Settings, Account, Security & Access.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi Linear, disambungkan dengan API key sebagai Bearer token."
+  },
+  {
+    "id": "slack",
+    "name": "Slack",
+    "category": "Kerja tim",
+    "publisher": "Resmi",
+    "description": "Cari pesan dan channel Slack workspace.",
+    "transport": "http",
+    "url": "https://mcp.slack.com/mcp",
+    "fields": [],
+    "oauthOnly": true,
+    "note": "Server resmi Slack hanya menerima OAuth lewat aplikasi Slack internal atau Marketplace, dan nexoffice belum bisa menyelesaikan login OAuth itu. Belum ada jalur token resmi, jadi preset ini belum bisa disambungkan dari sini."
+  },
+  {
+    "id": "sentry",
+    "name": "Sentry",
+    "category": "Kode",
+    "publisher": "Resmi",
+    "description": "Error, issue, dan trace produksi dari Sentry.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@sentry/mcp-server"
+    ],
+    "remoteUrl": "https://mcp.sentry.dev/mcp",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Access token Sentry",
+        "kind": "secret",
+        "required": true,
+        "help": "Buat user auth token di Sentry, Settings, Account, API, Auth Tokens, dengan scope sekecil yang perlu.",
+        "target": "env",
+        "env": [
+          "SENTRY_ACCESS_TOKEN",
+          "SENTRY_AUTH_TOKEN"
+        ]
+      }
+    ],
+    "note": "Remote resmi Sentry memakai OAuth yang belum bisa diselesaikan nexoffice, jadi preset ini memakai paket lokal resmi Sentry dengan access token."
+  },
+  {
+    "id": "supabase",
+    "name": "Supabase",
+    "category": "Data",
+    "publisher": "Resmi",
+    "description": "Tabel, SQL, migrasi, log, dan Edge Function proyek Supabase.",
+    "transport": "http",
+    "url": "https://mcp.supabase.com/mcp",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Personal access token Supabase",
+        "kind": "secret",
+        "required": true,
+        "help": "Buat di dashboard Supabase, Account, Access Tokens. Token ini membawa izin developer akunmu.",
+        "target": "token"
+      },
+      {
+        "id": "projectRef",
+        "label": "Project ref (sangat disarankan)",
+        "kind": "text",
+        "required": false,
+        "target": "query",
+        "query": "project_ref",
+        "placeholder": "abcdefghijklmnopqrst",
+        "help": "Ada di URL dashboard proyekmu. Mengisinya mengunci server ini ke satu proyek saja."
+      }
+    ],
+    "note": "Server remote resmi Supabase. SQL dan migrasi tetap lewat kartu izin nexoffice."
+  },
+  {
+    "id": "gmail",
+    "name": "Gmail",
+    "category": "Google",
+    "publisher": "Resmi",
+    "description": "Cari dan baca email, buat draf, dan atur label Gmail.",
+    "transport": "http",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Access token OAuth Google",
+        "kind": "secret",
+        "required": true,
+        "help": "Butuh proyek Google Cloud dengan Gmail MCP API aktif dan access token OAuth untuk akunmu. Token Google berumur pendek, jadi sambungkan ulang saat kedaluwarsa.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi Google Workspace. Login OAuth browser-nya belum bisa diselesaikan nexoffice."
+  },
+  {
+    "id": "google-drive",
+    "name": "Google Drive",
+    "category": "Google",
+    "publisher": "Resmi",
+    "description": "Cari, baca, dan buat berkas di Google Drive.",
+    "transport": "http",
+    "url": "https://drivemcp.googleapis.com/mcp/v1",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Access token OAuth Google",
+        "kind": "secret",
+        "required": true,
+        "help": "Butuh proyek Google Cloud dengan Drive MCP API aktif dan access token OAuth untuk akunmu. Token Google berumur pendek, jadi sambungkan ulang saat kedaluwarsa.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi Google Workspace. Login OAuth browser-nya belum bisa diselesaikan nexoffice."
+  },
+  {
+    "id": "google-calendar",
+    "name": "Google Calendar",
+    "category": "Google",
+    "publisher": "Resmi",
+    "description": "Lihat, cari, dan atur acara Google Calendar.",
+    "transport": "http",
+    "url": "https://calendarmcp.googleapis.com/mcp/v1",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Access token OAuth Google",
+        "kind": "secret",
+        "required": true,
+        "help": "Butuh proyek Google Cloud dengan Calendar MCP API aktif dan access token OAuth untuk akunmu. Token Google berumur pendek, jadi sambungkan ulang saat kedaluwarsa.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi Google Workspace. Login OAuth browser-nya belum bisa diselesaikan nexoffice."
+  },
+  {
+    "id": "figma",
+    "name": "Figma",
+    "category": "Desain",
+    "publisher": "Resmi",
+    "description": "Konteks desain dari Figma: frame, komponen, layout, dan variabel yang kamu pilih.",
+    "transport": "http",
+    "url": "http://127.0.0.1:3845/mcp",
+    "remoteUrl": "https://mcp.figma.com/mcp",
+    "fields": [],
+    "note": "Remote resmi Figma hanya menerima login OAuth, jadi preset ini menyambung ke server MCP di aplikasi Figma desktop: buka Figma, nyalakan MCP server di Dev Mode, lalu sambungkan. Butuh paket dan kursi Figma yang mendukung Dev Mode."
+  },
+  {
+    "id": "stripe",
+    "name": "Stripe",
+    "category": "Bisnis",
+    "publisher": "Resmi",
+    "description": "Pelanggan, pembayaran, invoice, dan langganan Stripe, plus dokumentasinya.",
+    "transport": "http",
+    "url": "https://mcp.stripe.com",
+    "fields": [
+      {
+        "id": "token",
+        "label": "Agent API key Stripe",
+        "kind": "secret",
+        "required": true,
+        "help": "Buat restricted key khusus agent di Dashboard Stripe, API keys, dengan izin sekecil yang perlu. Jangan pakai secret key penuh.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi Stripe. Aksi uang selalu berhenti di kartu izin nexoffice."
+  },
+  {
+    "id": "brave-search",
+    "name": "Brave Search",
+    "category": "Web",
+    "publisher": "Resmi",
+    "description": "Pencarian web, berita, dan lokal dari indeks Brave sendiri.",
+    "transport": "stdio",
+    "command": "npx",
+    "args": [
+      "-y",
+      "@brave/brave-search-mcp-server",
+      "--transport",
+      "stdio"
+    ],
+    "fields": [
+      {
+        "id": "apiKey",
+        "label": "API key Brave Search",
+        "kind": "secret",
+        "required": true,
+        "help": "Dari dashboard Brave Search API. Brave tidak menyediakan server MCP hosted, jadi paket resminya jalan lokal.",
+        "target": "env",
+        "env": [
+          "BRAVE_API_KEY"
+        ]
+      }
+    ],
+    "note": "Paket resmi Brave, jalan lokal lewat npx."
+  },
+  {
+    "id": "exa",
+    "name": "Exa",
+    "category": "Web",
+    "publisher": "Resmi",
+    "description": "Pencarian web dan ambil isi halaman untuk riset.",
+    "transport": "http",
+    "url": "https://mcp.exa.ai/mcp",
+    "fields": [
+      {
+        "id": "apiKey",
+        "label": "API key Exa (boleh kosong)",
+        "kind": "secret",
+        "required": false,
+        "target": "header",
+        "header": "x-api-key",
+        "help": "Tanpa kunci tetap jalan dengan batas gratis. Kunci dari dashboard Exa menaikkan batasnya."
+      }
+    ],
+    "note": "Server remote resmi Exa."
+  },
+  {
+    "id": "tavily",
+    "name": "Tavily",
+    "category": "Web",
+    "publisher": "Resmi",
+    "description": "Pencarian, ekstrak halaman, crawl, dan peta situs untuk riset.",
+    "transport": "http",
+    "url": "https://mcp.tavily.com/mcp/",
+    "fields": [
+      {
+        "id": "token",
+        "label": "API key Tavily",
+        "kind": "secret",
+        "required": true,
+        "help": "Dari dashboard Tavily. Dikirim sebagai Bearer token, tidak ditaruh di URL.",
+        "target": "token"
+      }
+    ],
+    "note": "Server remote resmi Tavily."
+  }
+]

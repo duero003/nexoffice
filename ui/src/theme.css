@@ -1,0 +1,692 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  /* Utility names stay stable, but their values follow the softened
+     Figma palette. A bg-white card is warm paper and bg-black is soft
+     charcoal, never a hard white or dense black surface. */
+  --color-white: #fbf8f2;
+  --color-black: #343b40;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+:root {
+  /* The owner's Figma structure, with its contrast softened for the
+     coloured isometric office. Warm paper and soft charcoal carry the
+     work surfaces. Muted blue, teal, and wood appear only where they
+     identify a real status or a small office accent, so the interface
+     belongs beside the building without competing with it. Text pairs
+     stay comfortably readable: charcoal and the secondary gray both
+     clear WCAG AA on the paper surfaces. */
+  color-scheme: light;
+  --bg: #e4ded3;
+  --surface: #fbf8f2;
+  --surface-soft: #f1ebe1;
+  --panel: #f6f1e8;
+  --text: #343b40;
+  --dim: #5d666b;
+  --border: #d8cfc0;
+  --accent: #356d66;
+  --on-accent: #fbf8f2;
+  --ink: #343b40;
+  --ink-soft: #465057;
+  --gray-strong: #4b545a;
+  --gray-mid: #7a8287;
+  --gray-soft: #ece5d9;
+  --hud: #343b40;
+  --hud-text: #fbf8f2;
+  --hud-dim: #c7cdd0;
+  --chip: #ece5d9;
+  --office-blue: #486678;
+  --office-teal: #356d66;
+  --office-wood: #815736;
+  --office-blue-soft: #dfe7eb;
+  --office-teal-soft: #e0e9e4;
+  --office-wood-soft: #eee2d3;
+
+  /* Design read: a living office app shell for its owner, following
+     his flat Figma layout in warm office neutrals, dial ENERGY 2 /
+     RHYTHM 2 / MOTION 2. The isometric office is the identity and the
+     focal point. The shell stays flat and attached to the screen
+     edges, work cards share one medium radius ladder, and a pill is
+     reserved for active navigation, compact status, and primary
+     actions. Only a surface that really floats gets elevation. */
+  --radius: 14px;
+  --radius-inner: 12px;
+  --radius-panel: 16px;
+  --shadow-panel: -8px 12px 30px rgba(52, 59, 64, 0.14), 0 2px 8px rgba(52, 59, 64, 0.06);
+  --shadow-card: 0 8px 24px rgba(52, 59, 64, 0.11), 0 2px 6px rgba(52, 59, 64, 0.05);
+  --shadow-soft: 0 1px 2px rgba(52, 59, 64, 0.04);
+
+  /* Flat shell geometry from the Figma frames. The menu sidebar is
+     attached to the left edge, chat borrows the same column at a
+     wider width, and the folded rail keeps accessible icon targets.
+     The top bar is one 56px row and never leaves the screen. */
+  --sidebar-rail-width: 76px;
+  --sidebar-menu-width: 252px;
+  --sidebar-chat-width: 320px;
+  --top-bar-height: 56px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+
+  /* The one motion language (v0.3.4), mirrored in src/motion.mjs so
+     the timers that keep a leaving surface mounted and the CSS that
+     moves it can never disagree. Entrances settle on a long ease-out;
+     exits are shorter and a touch more businesslike. Everything below
+     animates transform and opacity only — never layout, colour,
+     shadow, or filter — so the office canvas under a moving panel is
+     composited, not repainted. */
+  --motion-fast: 140ms;
+  --motion-base: 220ms;
+  --motion-panel: 300ms;
+  --motion-exit: 180ms;
+  --motion-chrome: 260ms;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.36, 0.64, 1);
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --sidebar-menu-width: 272px;
+    --sidebar-chat-width: 340px;
+  }
+}
+
+/* Night in the office (19.00-05.00 on its own clock) darkens the
+   building and settles the warm backdrop a little. The paper
+   sidebar, panels, and cards keep their identity: the office is the
+   scene, the interface is the frame. */
+:root[data-office="malam"] {
+  --bg: #d6cfc3;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Helvetica Neue", sans-serif;
+  letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3 {
+  font-weight: 800;
+  letter-spacing: -0.035em;
+}
+
+::selection {
+  background: var(--ink);
+  color: var(--on-accent);
+}
+
+/* A visible, consistent keyboard focus — premium is also usable. */
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Quiet scrollbars inside panels, so a drawer reads as one surface. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(52, 59, 64, 0.3) transparent;
+}
+
+button {
+  cursor: pointer;
+  /* Every button in the office answers a press the same way, even the
+     ones whose class list never mentioned motion. */
+  transition:
+    transform var(--motion-fast) var(--ease-out),
+    translate var(--motion-fast) var(--ease-out),
+    scale var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out);
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.font-game {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-shadow-panel { box-shadow: var(--shadow-panel); }
+.ui-shadow-card { box-shadow: var(--shadow-card); }
+.ui-shadow-soft { box-shadow: var(--shadow-soft); }
+
+/* ----- The Figma shell, softened (v0.3.11) ----------------------
+   One flat sidebar attached to the left edge and one flat top bar.
+   There is no frame or stage card around the office, and the former
+   dominant capsule is retired. Chat borrows the same sidebar at a
+   wider width instead of adding a second navigation column. The top
+   bar stays over the office or page in every sidebar and clean-view
+   state, so the office keeps the full remaining height. */
+.design-shell {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.ui-sidebar-shell {
+  --sidebar-width: var(--sidebar-menu-width);
+  width: var(--sidebar-width);
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+}
+
+.ui-sidebar-rail {
+  --sidebar-width: var(--sidebar-rail-width);
+}
+
+/* Chat is wider because a conversation row carries a person, a real
+   status, an unread count, a pin, and one readable message preview.
+   It is still the one left sidebar, not a rail plus a second column. */
+.ui-sidebar-chat {
+  --sidebar-width: var(--sidebar-chat-width);
+}
+
+.ui-sidebar {
+  background: var(--surface);
+}
+
+/* The office column owns no background of its own. Main fills it to
+   the top edge under the always visible top bar. */
+.ui-office-column {
+  position: relative;
+  background: transparent;
+}
+
+.ui-top-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 70;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  height: var(--top-bar-height);
+}
+
+/* Chat is one work surface, not a stack of dashboard cards. On a
+   wide screen the list lives in the flat sidebar and the thread gets
+   the whole main area. The office top bar is gone in Chat (v0.3.14),
+   so on a phone one surface fills the screen edge to edge and the
+   composer never leaves it. */
+.ui-chat-shell {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* A conversation preview is one line by construction. The row and
+   its text column are also min-width zero in the markup, so a long
+   nowrap message cannot widen a grid track and push the card past
+   the sidebar. It ends in an ellipsis inside its own row. */
+.ui-chat-preview {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+/* Sidebar text has two honest shapes (v0.3.12). Names, menus, status,
+   and the owner profile wrap in full, including one long unbroken
+   word. A message or activity preview is the only one-line text, and
+   its line box is tall enough that overflow hidden cannot shave the
+   top or descender of a glyph before the ellipsis. */
+.ui-wrap-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.ui-one-line {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+
+/* The phone navigation is attached to the bottom edge, like the
+   desktop sidebar is attached to the left. Only its active
+   destination keeps a pill, so location stays clear at a glance. */
+.ui-mobile-nav {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+/* The icon rail never shows a scrollbar (v0.3.7). In v0.3.6 a real
+   Windows scrollbar sat on top of the rail, covering the menu icons
+   and cutting the black active pill at the edge. The rail is wider
+   now and its list keeps scrolling by wheel or keyboard when a very
+   short window needs it, but no scrollbar is ever drawn over it. */
+.ui-rail-scroll {
+  scrollbar-width: none;
+  overflow-x: hidden;
+}
+.ui-rail-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* A menu that replaces the office area: one opaque page, no scrim,
+   no office peeking around it. The canvas underneath is paused, not
+   unmounted, so returning never redraws the world from scratch. */
+.ui-page {
+  background: var(--panel);
+}
+
+.ui-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+/* Flat work cards sit on the page. A warm hairline carries the
+   grouping, while the medium radius stays consistent across team,
+   task, meeting, harness, and settings surfaces. Floating cards opt
+   into ui-shadow-card. */
+.ui-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.ui-card-outline {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--gray-mid);
+  border-radius: var(--radius);
+}
+
+.ui-card-black {
+  background: var(--ink);
+  color: var(--on-accent);
+  border: 1px solid var(--ink-soft);
+  border-radius: var(--radius);
+}
+
+.ui-card-soft {
+  background: var(--chip);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.ui-inner-card {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-inner);
+}
+
+.ui-pill {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.375rem;
+  overflow-wrap: anywhere;
+  border-radius: 999px;
+  padding: 0.24rem 0.68rem;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+.ui-pill-black { background: var(--ink); color: var(--on-accent); }
+.ui-pill-outline { background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1px var(--gray-mid); }
+.ui-pill-soft { background: var(--chip); color: var(--text); }
+.ui-pill-white { background: var(--surface); color: var(--ink); }
+.ui-pill-blue { background: var(--office-blue-soft); color: var(--office-blue); }
+.ui-pill-teal { background: var(--office-teal-soft); color: var(--office-teal); }
+.ui-pill-wood { background: var(--office-wood-soft); color: var(--office-wood); }
+
+/* One type ladder on work pages: the page title leads, a real count
+   sits below it, section headings follow, and labels stay quiet.
+   The count is large because it is scanned, not because every card
+   needs a poster number. */
+.ui-card-label {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.ui-stat-number {
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.045em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-button-black {
+  background: var(--ink);
+  color: var(--on-accent);
+}
+
+.ui-button-outline {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--gray-mid);
+}
+
+.ui-button-soft {
+  background: var(--chip);
+  color: var(--text);
+}
+
+/* The shared transition for anything that is not a button: progress
+   bars, status pills, cards under a pointer. Transform and opacity,
+   like everything else. */
+.ui-motion {
+  transition:
+    transform var(--motion-base) var(--ease-out),
+    translate var(--motion-base) var(--ease-out),
+    scale var(--motion-base) var(--ease-out),
+    opacity var(--motion-base) var(--ease-out);
+}
+
+/* ----- Surfaces arriving and leaving ------------------------------ */
+
+/* A floating menu card (Skill & MCP, Tugas, Rapat, Papan): slides in
+   from the right over an office that keeps living behind it, and
+   slides back out the same way. The canvas never resizes for it. */
+@keyframes panel-in {
+  from { transform: translateX(44px) scale(0.995); opacity: 0; }
+  to { transform: translateX(0) scale(1); opacity: 1; }
+}
+.panel-in { animation: panel-in var(--motion-panel) var(--ease-out) both; }
+
+@keyframes panel-out {
+  from { transform: translateX(0) scale(1); opacity: 1; }
+  to { transform: translateX(52px) scale(0.995); opacity: 0; }
+}
+.panel-out { animation: panel-out var(--motion-exit) var(--ease-in-out) both; }
+
+@keyframes scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.scrim-in { animation: scrim-in var(--motion-base) var(--ease-out) both; }
+
+@keyframes scrim-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.scrim-out { animation: scrim-out var(--motion-exit) var(--ease-in-out) both; }
+
+/* A full page replacing the office area (Tim, Delegasi, Harness,
+   Pengaturan): it rises into the office's place and sinks back out.
+   Transform and opacity only, like everything else here. */
+@keyframes page-in {
+  from { transform: translateY(14px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.page-in { animation: page-in var(--motion-panel) var(--ease-out) both; }
+
+@keyframes page-out {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(10px); opacity: 0; }
+}
+.page-out { animation: page-out var(--motion-exit) var(--ease-in-out) both; }
+
+/* Panel content settles a breath after the panel itself, so the eye
+   lands on the title first and the work second. */
+@keyframes panel-content-in {
+  from { transform: translateY(10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.panel-content-in { animation: panel-content-in var(--motion-panel) var(--ease-out) 50ms both; }
+
+/* Cards that rise from the bottom of the stage: a conversation, the
+   meeting, a room, the phone Menu sheet. */
+@keyframes sheet-up {
+  from { transform: translateY(22px) scale(0.985); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+.sheet-up { animation: sheet-up var(--motion-panel) var(--ease-out) both; }
+
+@keyframes sheet-down {
+  from { transform: translateY(0) scale(1); opacity: 1; }
+  to { transform: translateY(18px) scale(0.99); opacity: 0; }
+}
+.sheet-down { animation: sheet-down var(--motion-exit) var(--ease-in-out) both; }
+
+/* Small things that pop where they stand: popovers, badges, the emote
+   row, a status that just changed. */
+@keyframes motion-pop {
+  from { transform: scale(0.9) translateY(4px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}
+.motion-pop { animation: motion-pop var(--motion-base) var(--ease-spring) both; }
+
+@keyframes motion-pop-out {
+  from { transform: scale(1); opacity: 1; }
+  to { transform: scale(0.94); opacity: 0; }
+}
+.motion-pop-out { animation: motion-pop-out var(--motion-exit) var(--ease-in-out) both; }
+
+@keyframes motion-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.motion-fade-in { animation: motion-fade-in var(--motion-base) var(--ease-out) both; }
+
+@keyframes motion-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+.motion-fade-out { animation: motion-fade-out var(--motion-exit) var(--ease-in-out) both; }
+
+/* A tab's contents, a list row, a chat message: a short rise, no drama. */
+@keyframes motion-rise {
+  from { transform: translateY(8px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.motion-rise { animation: motion-rise var(--motion-base) var(--ease-out) backwards; }
+
+/* Rows in a list arrive one after another, a few at a time. The delay
+   stops growing quickly: a long task board should feel alive, not
+   like it is being dealt out card by card. */
+.motion-stagger > * { animation: motion-rise var(--motion-base) var(--ease-out) backwards; }
+.motion-stagger > *:nth-child(2) { animation-delay: 35ms; }
+.motion-stagger > *:nth-child(3) { animation-delay: 70ms; }
+.motion-stagger > *:nth-child(4) { animation-delay: 105ms; }
+.motion-stagger > *:nth-child(5) { animation-delay: 140ms; }
+.motion-stagger > *:nth-child(n + 6) { animation-delay: 170ms; }
+
+/* The active navigation pill and tab pill grow into their new home
+   instead of teleporting there. */
+@keyframes motion-pill {
+  from { transform: scale(0.92); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.motion-pill { animation: motion-pill var(--motion-base) var(--ease-out) both; }
+
+@keyframes motion-indicator {
+  from { transform: scaleX(0.3); opacity: 0; }
+  to { transform: scaleX(1); opacity: 1; }
+}
+.motion-indicator { animation: motion-indicator var(--motion-base) var(--ease-spring) both; }
+
+/* ----- The shell chrome, and clean view --------------------------- */
+
+@keyframes chrome-left-in {
+  from { transform: translateX(-18px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+.chrome-left-in { animation: chrome-left-in var(--motion-chrome) var(--ease-out) both; }
+
+@keyframes chrome-top-in {
+  from { transform: translateY(-14px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.chrome-top-in { animation: chrome-top-in var(--motion-chrome) var(--ease-out) both; }
+
+@keyframes chrome-bottom-in {
+  from { transform: translateY(16px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.chrome-bottom-in { animation: chrome-bottom-in var(--motion-chrome) var(--ease-out) both; }
+
+/* Entering clean view, the sidebar and bottom bar step back the way
+   they came in and the stage overlays fade where they stand. The
+   slim top bar never leaves, so it has no exit at all. The layout itself changes
+   once, after the fade, so the canvas resizes exactly once — the same
+   single resize clean view always made. Permission cards are excluded
+   on purpose: they outrank clean view. */
+@keyframes chrome-left-out {
+  from { transform: translateX(0); opacity: 1; }
+  to { transform: translateX(-18px); opacity: 0; }
+}
+.chrome-left-out { animation: chrome-left-out var(--motion-exit) var(--ease-in-out) both; }
+
+@keyframes chrome-bottom-out {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(16px); opacity: 0; }
+}
+.chrome-bottom-out { animation: chrome-bottom-out var(--motion-exit) var(--ease-in-out) both; }
+
+.stage-ui-leaving > *:not(canvas):not(.approval-layer) {
+  animation: motion-fade-out var(--motion-exit) var(--ease-in-out) both;
+  pointer-events: none;
+}
+
+/* ----- Living indicators ------------------------------------------ */
+
+@keyframes toast-in {
+  from { transform: translateY(-10px) scale(0.97); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+.toast-in { animation: toast-in var(--motion-base) var(--ease-spring) both; }
+
+@keyframes toast-out {
+  from { transform: translateY(0) scale(1); opacity: 1; }
+  to { transform: translateY(-8px) scale(0.98); opacity: 0; }
+}
+.toast-out { animation: toast-out var(--motion-exit) var(--ease-in-out) both; }
+
+/* Somebody is typing: three dots on one slow rhythm, the same rhythm
+   the canvas bubble uses. */
+@keyframes typing-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
+}
+.typing-dot { animation: typing-dot 1.15s var(--ease-in-out) infinite; }
+.typing-dot:nth-child(2) { animation-delay: 150ms; }
+.typing-dot:nth-child(3) { animation-delay: 300ms; }
+
+/* Somebody is working. The bar scans; it never fills to a percentage
+   nobody knows. */
+@keyframes lab-scan {
+  from { transform: translateX(0); }
+  to { transform: translateX(240%); }
+}
+.lab-scan { animation: lab-scan 1.6s ease-in-out infinite alternate; }
+
+/* A status dot that is alive, not alarming. */
+@keyframes status-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.65; }
+}
+.status-pulse { animation: status-pulse 1.8s var(--ease-in-out) infinite; }
+
+/* The permission card arrives with a little more weight than a toast,
+   because it is asking a real question. */
+@keyframes approval-in {
+  from { transform: translateY(28px) scale(0.98); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+.approval-in { animation: approval-in var(--motion-panel) var(--ease-spring) both; }
+
+/* The 360° interior and its controls. The scene fades in once; its
+   own frame loop and FPS cap are untouched. */
+@keyframes interior-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.interior-in { animation: interior-in var(--motion-chrome) var(--ease-out) both; }
+.interior-out { animation: motion-fade-out var(--motion-exit) var(--ease-in-out) both; }
+
+/* The opening office, breathing gently while the server answers. */
+@keyframes office-breathe {
+  0%, 100% { transform: translateY(0) scale(1); opacity: 0.92; }
+  50% { transform: translateY(-5px) scale(1.03); opacity: 1; }
+}
+.office-breathe { animation: office-breathe 2.2s var(--ease-in-out) infinite; }
+
+/* Cards lift a hair under a real pointer. Touch never sees this, and
+   transform is the only thing that moves. */
+@media (hover: hover) and (pointer: fine) {
+  .motion-card {
+    transition:
+      transform var(--motion-base) var(--ease-out),
+      opacity var(--motion-base) var(--ease-out);
+  }
+  .motion-card:hover { transform: translateY(-2px); }
+}
+
+/* ----- Reduced motion ---------------------------------------------
+   The office setting (data-motion on the root) and the operating
+   system both land here, and both mean the same thing: no animation
+   at all, not a faster one. The timers in motion.mjs collapse to
+   zero at the same time, so nothing waits for an exit that will
+   never play. */
+:root[data-motion="dikurangi"] *,
+:root[data-motion="dikurangi"] *::before,
+:root[data-motion="dikurangi"] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}

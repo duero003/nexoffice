@@ -1,0 +1,19 @@
+[package]
+name = "nexoffice"
+version = "0.1.0"
+edition = "2021"
+description = "Kantor harness isometrik lokal dengan inti Rust: karyawan agent dengan otak, skill, alat MCP, delegasi, memori, dan izin yang diatur pemiliknya."
+license-file = "LICENSE"
+
+[dependencies]
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+base64 = "0.22"
+sha2 = "0.10"
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
