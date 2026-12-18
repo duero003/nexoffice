@@ -56,6 +56,7 @@ import {
   drawAvatar,
   hasInterior,
   libraryCharacter,
+  prepareCharacterSprites,
   type Accessory,
   type Appearance,
   type HairStyle,
@@ -64,7 +65,8 @@ import {
   type OfficeProfile,
   type RoomZone,
 } from "./office";
-import { RoomInterior, type InteriorHudPerson } from "./room3d";
+import type { InteriorHudPerson, RoomInterior } from "./room3d";
+import { scheduleIdle } from "./idle";
 import {
   VISUAL_QUALITY_STORAGE_KEY,
   normalizeVisualQuality,
@@ -580,6 +582,18 @@ function ToolLevelBadge({ level }: { level: ToolLevel }) {
   );
 }
 
+/** The 360 interior is its own chunk, fetched when a room is focused
+ *  or opened, never while the office itself is opening. The promise is
+ *  kept, so the second room opens from cache. */
+let room3dPromise: Promise<typeof import("./room3d")> | null = null;
+function loadRoom3d(): Promise<typeof import("./room3d")> {
+  room3dPromise ??= import("./room3d").catch((error: unknown) => {
+    room3dPromise = null;
+    throw error;
+  });
+  return room3dPromise;
+}
+
 const EMPTY_CHAT: ChatData = {
   groups: [],
   messages: [],
@@ -597,17 +611,41 @@ const EMPTY_CHAT: ChatData = {
 
 export function App() {
   const queryClient = useQueryClient();
+  /** The office opens on the boot payload alone: profile, employees,
+   *  notes, active tasks, approvals, harness status. Chat history, old
+   *  meetings, skills, and MCP servers arrive in idle time after the
+   *  first frame, or at once when a panel that needs them opens. Only
+   *  then does polling start, so nothing piles onto the opening. */
+  const fullOfficeRef = useRef(false);
+  const fullOfficePromise = useRef<Promise<void> | null>(null);
+  const [fullOfficeAttempt, setFullOfficeAttempt] = useState(0);
+  const loadFullOffice = useCallback((): Promise<void> => {
+    if (fullOfficeRef.current) return Promise.resolve();
+    fullOfficePromise.current ??= api.getOffice({})
+      .then((data) => {
+        fullOfficeRef.current = true;
+        queryClient.setQueryData(["office"], data);
+      })
+      .catch(() => {
+        // The boot office keeps working; the effect below tries again.
+        fullOfficePromise.current = null;
+        setTimeout(() => setFullOfficeAttempt((attempt) => attempt + 1), 5000);
+      });
+    return fullOfficePromise.current;
+  }, [queryClient]);
   const office = useQuery({
     queryKey: ["office"],
-    queryFn: () => api.getOffice({}),
+    queryFn: () => (fullOfficeRef.current ? api.getOffice({}) : api.getOfficeBoot()),
     // While somebody is working — or parked on a permission card — keep
     // an eye out, so the card appears while they are still waiting.
     refetchInterval: (query) =>
-      query.state.data?.tasks.some((t) => t.status === "dikerjakan" || t.status === "antrean") ||
-      (query.state.data?.approvals.length ?? 0) > 0 ||
-      (query.state.data?.chat.queue.length ?? 0) > 0
-        ? 2000
-        : 10000,
+      !query.state.data || query.state.data.boot
+        ? false
+        : query.state.data.tasks.some((t) => t.status === "dikerjakan" || t.status === "antrean") ||
+            query.state.data.approvals.length > 0 ||
+            query.state.data.chat.queue.length > 0
+          ? 2000
+          : 10000,
   });
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<OfficeGame | null>(null);
@@ -848,6 +886,35 @@ export function App() {
   const focusedRaw = ROOM_ZONES.find((zone) => zone.id === focusedRoomId) ?? null;
   const focusedZone = focusedRaw ? displayZone(focusedRaw, profile.worship) : null;
   const setupNeeded = !provider.configured || employees.length === 0;
+  const bootData = office.data?.boot === true;
+  // The full history, after the office is really on screen: two frames
+  // for the canvas to paint, then an idle slice. A failed fetch retries
+  // through fullOfficeAttempt instead of leaving the boot office alone.
+  useEffect(() => {
+    if (!bootData) return;
+    let inner = 0;
+    let cancelIdle: (() => void) | null = null;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        cancelIdle = scheduleIdle(() => { void loadFullOffice(); }, 2500);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+      cancelIdle?.();
+    };
+  }, [bootData, fullOfficeAttempt, loadFullOffice]);
+  // A panel, a conversation, or a meeting needs the history now.
+  useEffect(() => {
+    if (panel || dialogue || session) void loadFullOffice();
+  }, [panel, dialogue, session, loadFullOffice]);
+  // A focused room is a room the owner may walk into, so its 360 chunk
+  // may warm up in idle time. Nothing prefetches it at boot.
+  useEffect(() => {
+    if (!focusedRoomId || !hasInterior(focusedRoomId)) return;
+    return scheduleIdle(() => { void loadRoom3d().catch(() => {}); }, 1500);
+  }, [focusedRoomId]);
   /**
    * Every stage surface keeps its place for one short exit after its
    * state has gone (usePresence), so a conversation, a room card, the
@@ -994,8 +1061,10 @@ export function App() {
     taskStatusRef.current = new Map(tasks.map((t) => [t.id, t.status]));
   }, [tasks, showToast]);
   // A real chat answer also happens in the living office. The first
-  // load only sets the baseline, so old history never replays itself.
+  // full load only sets the baseline, so old history never replays
+  // itself; the boot payload carries no messages and sets nothing.
   useEffect(() => {
+    if (bootData) return;
     const latest = chat.messages.reduce((max, message) => Math.max(max, message.id), 0);
     if (seenChatMessageRef.current === null) {
       seenChatMessageRef.current = latest;
@@ -1012,7 +1081,7 @@ export function App() {
       }
     }
     seenChatMessageRef.current = Math.max(seenChatMessageRef.current, latest);
-  }, [chat.messages]);
+  }, [bootData, chat.messages]);
 
   // Browser and phone notifications are opt-in through the browser's
   // own permission, then filtered by the owner's per-kind settings.
@@ -5023,25 +5092,41 @@ function RoomInteriorView({
       })),
   );
   const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!canvasRef.current) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
     let engine: RoomInterior | null = null;
-    try {
-      engine = new RoomInterior(canvasRef.current, roomId, () => stateRef.current(), setPeople, {
-        officeName,
-        playerName,
-        notes: notes.map((note) => ({ text: note.text, color: note.color })),
-        deskNames,
-        worship,
-        prayerCity,
-        now,
-      }, visualQuality);
-      engineRef.current = engine;
-    } catch {
-      setFailed(true);
-    }
+    let cancelled = false;
+    // The 360 chunk and both sprite sheets, only now that somebody is
+    // really walking in. Leaving before they land cancels the build.
+    void Promise.all([loadRoom3d(), prepareCharacterSprites()])
+      .then(([{ RoomInterior: Engine }]) => {
+        if (cancelled) return;
+        try {
+          engine = new Engine(canvas, roomId, () => stateRef.current(), setPeople, {
+            officeName,
+            playerName,
+            notes: notes.map((note) => ({ text: note.text, color: note.color })),
+            deskNames,
+            worship,
+            prayerCity,
+            now,
+          }, visualQuality);
+          engineRef.current = engine;
+        } catch {
+          setFailed(true);
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFailed(true);
+        setLoading(false);
+      });
     return () => {
+      cancelled = true;
       engine?.destroy();
       engineRef.current = null;
     };
@@ -5119,6 +5204,14 @@ function RoomInteriorView({
           Keluar
         </button>
       </header>
+
+      {loading && !failed && (
+        <div className="absolute inset-0 grid place-items-center px-6" role="status">
+          <p className="ui-shadow-card rounded-full bg-white px-5 py-2.5 text-sm font-extrabold text-[var(--ink)]">
+            Menyiapkan {zone.name}…
+          </p>
+        </div>
+      )}
 
       {failed && (
         <div className="absolute inset-0 grid place-items-center px-6">

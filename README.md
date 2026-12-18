@@ -94,12 +94,72 @@ Pindahan dari mexoffice: salin folder `data/` mexoffice ke samping binary
 nexoffice. Format `office.json` dan `config.json`-nya sama, dan ini sudah
 diuji (karyawan, memori, dan catatan mexoffice terbaca di nexoffice).
 
-## Yang ada di v0.1.2
+## Yang ada di v0.1.3
 
-v0.1.2 satu perbaikan saja, melanjutkan v0.1.1 yang ternyata masih gagal:
-build Windows GNU minimal tidak butuh gcc, dlltool, MinGW, atau Visual
-Studio, karena Schannel/native-tls dibuang dan HTTPS Windows lewat
-`curl.exe` bawaan Windows. Fitur dan datanya sama dengan v0.1.0.
+v0.1.3 membetulkan lag di awal. Di laptop Windows pemiliknya v0.1.2 sudah
+ringan dan grafik Tajam tidak berkedip lagi, tetapi gerakan pertama masih
+patah karena semua pekerjaan pembuka menumpuk di frame-frame awal: satu
+bundle JavaScript membawa kantor, interior 360, dan dua sheet sprite
+sekaligus; kantor menunggu seluruh riwayat chat dan rapat sebelum tampil;
+lalu frame pertama membakar denah dalam dua tile raksasa dan frame-frame
+berikutnya menggambar ulang kantor sambil membakar furnitur.
+
+Sekarang kantor tampil dulu, sisanya menyusul di belakang:
+
+- **Frame pertama digambar live dan utuh**, hanya wilayah yang terlihat,
+  tanpa bake apa pun di dalamnya. Denah di-bake sesudahnya sebagai grid
+  sel kecil dan furnitur statis per potong, dalam irisan idle yang
+  diizinkan browser, yang terlihat dan terdekat kamera dulu. Skala bake
+  tidak berubah: Tajam tetap 2, DPR dan FPS Tajam tetap, detail denah
+  tetap. Selama bake yang terlihat belum selesai, kantor yang tidak
+  berubah tidak digambar ulang; gerakan, seretan, dan zoom tetap
+  menggambar seketika, live di bagian yang belum ter-bake.
+- **Interior 360 dan sheet sprite chunk sendiri.** Interior hanya diambil
+  saat ruangan difokuskan atau dibuka. Sheet berdiri dimuat dan didekode
+  async sejajar data boot; kalau belum sampai saat frame pertama,
+  karakter digambar kode sebentar lalu diganti sprite aslinya. Sheet
+  berjalan menyusul di waktu idle.
+- **Data boot ringan.** Frame pertama hanya butuh profil, karyawan,
+  catatan, tugas aktif, kartu izin, dan status harness. Riwayat chat,
+  berkas, rapat lama, skill, dan server MCP diambil di waktu idle setelah
+  kantor tampil, atau seketika saat panel yang membutuhkannya dibuka.
+  Polling baru jalan setelah data penuh tiba, dan salinan data yang isinya
+  sama tidak lagi memicu gambar ulang. Server juga berhenti mengkloning
+  seluruh `office.json` sekali per karyawan hanya untuk status chat.
+- **Cache aset.** Chunk ber-hash di-cache browser selamanya karena build
+  baru memberi nama baru; halaman, entry, dan stylesheet revalidasi lewat
+  ETag dan menjawab 304 kalau tidak berubah.
+
+Terukur di VM Linux yang sama, sebelum dan sesudah, dengan harness yang
+sama. Ini bukan angka laptop: canvas harness-nya no-op, jadi yang terukur
+kerja JavaScript dan jumlah panggilan canvas, bukan raster GPU, decode
+WebP asli, layout React, atau paint browser. CPU VM-nya juga berbagi,
+jadi milidetiknya berisik; byte, piksel, dan jumlah panggilannya tidak.
+
+| Pembuka | v0.1.2 | v0.1.3 |
+|---|---|---|
+| JavaScript jalur frame pertama | 1.179.480 byte | 662.995 byte |
+| Compile JS itu di V8 (median 15x) | 25,7 ms | 18,8 ms |
+| Data sebelum kantor tampil, kantor uji 8 karyawan, 600 pesan, 120 tugas, 30 rapat | 671.251 byte, 58,7 ms | 30.213 byte, 3,6 ms |
+| Data penuh kantor uji yang sama | 58,7 ms | 22,0 ms |
+| Frame pertama Tajam, canvas baru | 26,4 juta piksel | 1,64 juta piksel |
+| Frame pertama, panggilan canvas | 67.103 | 57.137 |
+| 30 frame pertama, kerja JS frame (median 5 run) | 303,1 ms | 39,5 ms |
+| 30 frame pertama, panggilan canvas | 417.381 | 60.724 |
+| Frame yang benar-benar menggambar di 30 frame pertama | 16 | 2 |
+| Render tenang sesudah warmup, panggilan canvas | 3.577 | 3.587 |
+
+Frame pertama tetap menggambar kantor yang terlihat secara live, jadi ia
+tidak gratis; yang pindah adalah bake denah dan furnitur, riwayat, dan
+chunk yang belum dibutuhkan. Bake idle-nya sekitar 25 irisan pada kantor
+uji itu, satu sel denah atau furnitur sampai anggaran 8 ms per irisan.
+Apakah lag-nya benar-benar hilang di laptop Windows pemiliknya masih
+pembuktian terakhirnya; v0.1.3 belum dijalankan di sana.
+
+v0.1.2 sebelumnya satu perbaikan saja: build Windows GNU minimal tidak
+butuh gcc, dlltool, MinGW, atau Visual Studio, karena
+Schannel/native-tls dibuang dan HTTPS Windows lewat `curl.exe` bawaan
+Windows. Fitur dan data v0.1.3 sama dengan v0.1.0.
 
 Kontrak API-nya sama dengan mexoffice v0.3.15, jadi fiturnya sama:
 
@@ -138,27 +198,28 @@ Kontrak API-nya sama dengan mexoffice v0.3.15, jadi fiturnya sama:
 
 Diukur di mesin yang sama (Linux x86_64, 2026-12-18):
 
-| | mexoffice v0.3.15 (Node) | nexoffice v0.1.2 (Rust) |
+| | mexoffice v0.3.15 (Node) | nexoffice v0.1.3 (Rust) |
 |---|---|---|
-| Yang dijalankan pengguna | Node ≥18 + folder 3,2 MB | satu binary 4,76 MB |
+| Yang dijalankan pengguna | Node ≥18 + folder 3,2 MB | satu binary 4,83 MB |
 | Runtime yang harus terpasang | Node (binary Node sendiri ±121 MB) | tidak ada |
 | Start sampai menjawab | 105–135 ms | ±7 ms |
 | UI | sama | sama (tertanam di binary) |
 | Data | `data/` JSON lokal | format yang sama, bisa dipindah |
-| Uji otomatis | 313 pemeriksaan | 56 pemeriksaan ujung-ke-ujung + 12 unit test |
+| Uji otomatis | 313 pemeriksaan | 65 pemeriksaan ujung-ke-ujung + 12 unit test |
 
 Yang benar-benar terasa: tidak ada Node yang harus dipasang, start jauh
 lebih cepat, dan satu file untuk dibagikan. Kecepatan jawaban karyawan
 tetap ditentukan provider atau CLI-nya, bukan bahasa servernya — Rust
-tidak membuat model menjawab lebih cepat. Grafik kantornya juga tetap
-JavaScript di browser, jadi ringan-tajamnya sama seperti sebelumnya.
+tidak membuat model menjawab lebih cepat. Grafik kantornya tetap
+JavaScript di browser dengan ketajaman yang sama; sejak v0.1.3 pekerjaan
+pembukanya saja yang bertahap, seperti diukur di atas.
 
 ## Belum paritas / belum terbukti
 
-Jujur soal batas v0.1.2 ini:
+Jujur soal batas v0.1.3 ini:
 
 - **Uji lebih sedikit.** `scripts/verify.mjs` menjalankan binary salinan
-  bersih dan menguji 56 pemeriksaan ujung-ke-ujung dengan mock lokal
+  bersih dan menguji 65 pemeriksaan ujung-ke-ujung dengan mock lokal
   (provider OpenAI-compatible, Anthropic, Gemini, CLI, OpenBot, MCP stdio
   dan HTTP, preset katalog, kartu izin, delegasi, rapat, chat, restart).
   mexoffice punya 313 pemeriksaan; kasus tepi yang hanya ada di sana belum
@@ -169,20 +230,17 @@ Jujur soal batas v0.1.2 ini:
 - **Ekstraksi PDF lebih sederhana.** Teks literal di stream PDF dibaca;
   teks heksadesimal dan kerning rumit yang ditangani versi Node belum
   semuanya. PDF hasil pindai tetap tidak dikarang isinya.
-- **Binary baru dijalankan dan diuji di Linux.** Kode Windows/macOS ada
-  (CLI lewat `cmd /C`, folder OpenBot per platform). Untuk Windows,
-  Untuk v0.1.2, `cargo tree --target x86_64-pc-windows-gnu` bersih dari
-  ring/cc/schannel/native-tls, `cargo check` target itu lolos, semua
-  crate-nya terkompilasi tanpa alat MinGW, dan exe Windows-nya berhasil
-  di-link silang dari Linux (LLD + import library rust-mingw; di laptop
-  Windows linker-nya yang bawaan rustup). Jalur curl-nya diuji utuh
-  melawan mock lokal — header rahasia, body besar, gzip, status error,
-  pengalihan satu dan lintas origin, timeout — tetapi dengan curl Linux,
-  bukan `curl.exe` Windows sungguhan, dan binary Windows-nya belum pernah
-  dijalankan di Windows sungguhan. Build dan jalan pertama di laptop
-  Windows masih pembuktian yang sesungguhnya. Platform selain Windows
-  tetap rustls, jadi build Linux/macOS masih memakai compiler C bawaan
-  toolchain normalnya.
+- **v0.1.3 belum dijalankan di Windows.** v0.1.2 sudah: pemiliknya
+  membangun dan menjalankannya di laptop Windows dengan toolchain GNU
+  minimal, grafik Tajam tidak berkedip, dan lag awal yang dia laporkan
+  dari sana yang dibetulkan versi ini. Untuk v0.1.3, `cargo tree --target
+  x86_64-pc-windows-gnu` tetap bersih dari ring/cc/schannel/native-tls
+  dan `cargo check` target itu lolos dari Linux, tetapi binary dan
+  browser laptop itu belum membuktikan lag-nya hilang. Jalur curl-nya
+  diuji utuh melawan mock lokal dengan curl Linux, bukan `curl.exe`
+  Windows sungguhan. macOS belum dijalankan sama sekali. Platform selain
+  Windows tetap rustls, jadi build Linux/macOS masih memakai compiler C
+  bawaan toolchain normalnya.
 - **Server HTTP-nya kecil dan sengaja sederhana**: satu koneksi per
   permintaan, tanpa keep-alive dan tanpa body chunked. Cukup untuk browser
   lokal, bukan server umum.
@@ -197,6 +255,8 @@ Jujur soal batas v0.1.2 ini:
 - `src/main.rs` — seluruh server Rust: HTTP lokal, harness, alat dan kartu
   izin, skill, MCP, antrean tugas, delegasi, rapat, chat.
 - `src/mcp_catalog.json` — katalog 22 preset yang sama dengan UI.
+- `src/public_assets.rs` — manifest aset UI hasil build: berkas, cache,
+  dan ETag. Dihasilkan build UI, jangan diedit tangan.
 - `public/` — UI hasil build, tertanam ke binary saat `cargo build`.
 - `ui/` — source UI (React + canvas); `bun scripts/build.mjs` di sana
   memperbarui `public/`.

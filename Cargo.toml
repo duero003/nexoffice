@@ -1,6 +1,6 @@
 [package]
 name = "nexoffice"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "Kantor harness isometrik lokal dengan inti Rust: karyawan agent dengan otak, skill, alat MCP, delegasi, memori, dan izin yang diatur pemiliknya."
 license-file = "LICENSE"

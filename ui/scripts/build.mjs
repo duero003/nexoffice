@@ -1,20 +1,29 @@
 import tailwind from "bun-plugin-tailwind";
-import { mkdir, rename, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = path.join(root, "..", "public");
 await mkdir(publicDir, { recursive: true });
-await rm(path.join(publicDir, "app.js"), { force: true });
-await rm(path.join(publicDir, "styles.css"), { force: true });
+// Stale hashed chunks from the last build must not linger in the binary.
+for (const file of await readdir(publicDir)) {
+  if (file.endsWith(".js") || file.endsWith(".css")) {
+    await rm(path.join(publicDir, file), { force: true });
+  }
+}
 
+// Code splitting is the point: the office opens on app.js plus its shared
+// chunk, while the 360 interior and the two sprite sheets are hashed
+// chunks of their own, fetched only when somebody needs them.
 const result = await Bun.build({
   entrypoints: [path.join(root, "src/main.tsx")],
   outdir: publicDir,
   root,
   target: "browser",
   format: "esm",
+  splitting: true,
   minify: true,
   sourcemap: "none",
   plugins: [tailwind],
@@ -22,7 +31,8 @@ const result = await Bun.build({
     "process.env.NODE_ENV": JSON.stringify("production"),
   },
   naming: {
-    entry: "[name].[ext]",
+    entry: "app.[ext]",
+    chunk: "[name]-[hash].[ext]",
     asset: "[name].[ext]",
   },
 });
@@ -32,16 +42,85 @@ if (!result.success) {
   process.exit(1);
 }
 
-// Bun names the bundle and extracted CSS after the source entry. The
-// published page keeps stable file names, whatever the source is called.
 const generated = result.outputs.map((output) => path.basename(output.path));
-const jsFiles = generated.filter((file) => file.endsWith(".js"));
 const cssFiles = generated.filter((file) => file.endsWith(".css"));
-if (jsFiles.length !== 1 || cssFiles.length !== 1) {
-  console.error(`Expected one JS and one CSS file, found: ${generated.join(", ") || "none"}`);
+if (!generated.includes("app.js") || cssFiles.length !== 1) {
+  console.error(`Expected app.js and one CSS file, found: ${generated.join(", ") || "none"}`);
   process.exit(1);
 }
-await rename(path.join(publicDir, jsFiles[0]), path.join(publicDir, "app.js"));
-await rename(path.join(publicDir, cssFiles[0]), path.join(publicDir, "styles.css"));
+if (cssFiles[0] !== "styles.css") {
+  await rename(path.join(publicDir, cssFiles[0]), path.join(publicDir, "styles.css"));
+}
 
-console.log("Built public/app.js and public/styles.css");
+// The chunks app.js imports statically are part of the first frame, so
+// the page preloads them instead of discovering them one round trip
+// later. Dynamic chunks (interior, sprite sheets) are never preloaded.
+const appJs = await readFile(path.join(publicDir, "app.js"), "utf8");
+const staticChunks = [...new Set(
+  [...appJs.matchAll(/(?:from|import)\s*["']\.\/([^"']+\.js)["']/g)].map((m) => m[1]),
+)].filter((file) => generated.includes(file));
+const indexPath = path.join(publicDir, "index.html");
+let html = await readFile(indexPath, "utf8");
+html = html.replace(/[ \t]*<link rel="modulepreload"[^>]*>\n/g, "");
+const scriptTag = '    <script src="./app.js" type="module"></script>';
+if (!html.includes(scriptTag)) {
+  console.error("public/index.html no longer carries the app.js script tag");
+  process.exit(1);
+}
+const preloads = staticChunks
+  .map((file) => `    <link rel="modulepreload" href="./${file}" />`)
+  .join("\n");
+html = html.replace(scriptTag, preloads ? `${preloads}\n${scriptTag}` : scriptTag);
+await writeFile(indexPath, html);
+
+// The Rust manifest: every public file embedded with its content type,
+// cache policy, and ETag. Hashed chunks can be cached forever because a
+// new build gives them a new name; the page, entry, and stylesheet keep
+// stable names, so they revalidate and answer 304 when nothing changed.
+const files = (await readdir(publicDir))
+  .filter((file) => file.endsWith(".html") || file.endsWith(".js") || file.endsWith(".css"))
+  .sort();
+const contentType = (file) =>
+  file.endsWith(".html")
+    ? "text/html; charset=utf-8"
+    : file.endsWith(".css")
+      ? "text/css; charset=utf-8"
+      : "text/javascript; charset=utf-8";
+const rows = [];
+for (const file of files) {
+  const bytes = await readFile(path.join(publicDir, file));
+  const etag = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
+  const hashed = /-[a-z0-9]{6,}\.js$/i.test(file);
+  rows.push(`    PublicAsset {
+        path: "/${file}",
+        bytes: include_bytes!("../public/${file}"),
+        content_type: "${contentType(file)}",
+        cache_control: "${hashed ? "private, max-age=31536000, immutable" : "no-cache"}",
+        etag: "\\"${etag}\\"",
+    },`);
+}
+await writeFile(
+  path.join(root, "..", "src", "public_assets.rs"),
+  `//! Generated by ui/scripts/build.mjs. Do not edit by hand.
+//!
+//! Every file in public/, embedded in the binary with its cache policy.
+//! Hashed chunks (the shared office chunk, the 360 interior, the sprite
+//! sheets) are immutable because a new build renames them; index.html,
+//! app.js, and styles.css keep stable names and revalidate by ETag.
+
+pub struct PublicAsset {
+    pub path: &'static str,
+    pub bytes: &'static [u8],
+    pub content_type: &'static str,
+    pub cache_control: &'static str,
+    pub etag: &'static str,
+}
+
+pub const PUBLIC_ASSETS: &[PublicAsset] = &[
+${rows.join("\n")}
+];
+`,
+);
+
+console.log(`Built ${files.join(", ")}`);
+console.log(`First frame: app.js${staticChunks.length ? ` + ${staticChunks.join(", ")}` : ""}`);

@@ -97,12 +97,74 @@ nexoffice binary. The `office.json` and `config.json` formats are the same,
 and this was tested (mexoffice employees, memory, and notes load in
 nexoffice).
 
-## What v0.1.2 includes
+## What v0.1.3 includes
 
-v0.1.2 is one fix, following up v0.1.1, which still failed: the minimal
-Windows GNU build needs no gcc, dlltool, MinGW, or Visual Studio, because
-Schannel/native-tls is gone and Windows HTTPS goes through Windows' own
-`curl.exe`. Features and data are the same as v0.1.0.
+v0.1.3 fixes the lag at startup. On the owner's Windows laptop v0.1.2 was
+already light and Sharp graphics no longer flickered, but the first
+movement still stuttered because every opening job piled into the first
+frames: one JavaScript bundle carried the office, the 360 interior, and
+both sprite sheets at once; the office waited for the whole chat and
+meeting history before appearing; then the first frame baked the floor
+plan into two huge tiles and the next frames repainted the office while
+baking furniture.
+
+Now the office appears first and the rest follows behind it:
+
+- **The first frame is drawn live and complete**, only the visible area,
+  with no baking inside it. The floor plan is baked afterwards as a grid
+  of small cells and static furniture piece by piece, in idle slices the
+  browser offers, visible and nearest the camera first. The bake scale is
+  unchanged: Sharp stays at 2, Sharp DPR and FPS stay, floor-plan detail
+  stays. While the visible bake is unfinished, an unchanged office is not
+  repainted; movement, dragging, and zoom still render at once, live where
+  the bake has not reached.
+- **The 360 interior and sprite sheets are their own chunks.** The interior
+  is fetched only when a room is focused or opened. The standing sheet
+  loads and decodes async alongside the boot data; if it has not landed by
+  the first frame, characters are code-drawn briefly and then replaced by
+  their real sprites. The walking sheet follows in idle time.
+- **Light boot data.** The first frame needs only the profile, employees,
+  notes, active tasks, permission cards, and harness status. Chat history,
+  files, old meetings, skills, and MCP servers arrive in idle time after
+  the office is on screen, or at once when a panel that needs them opens.
+  Polling starts only after the full data lands, and a copy of the data
+  with the same contents no longer triggers a repaint. The server also
+  stops cloning the whole `office.json` once per employee just for chat
+  status.
+- **Asset caching.** Hashed chunks are cached by the browser forever
+  because a new build renames them; the page, entry, and stylesheet
+  revalidate by ETag and answer 304 when nothing changed.
+
+Measured on the same Linux VM, before and after, with the same harness.
+These are not laptop numbers: the harness canvas is a no-op, so what is
+measured is JavaScript work and canvas call counts, not GPU raster, real
+WebP decode, React layout, or browser paint. The VM CPU is shared, so the
+milliseconds are noisy; the bytes, pixels, and call counts are not.
+
+| Opening | v0.1.2 | v0.1.3 |
+|---|---|---|
+| JavaScript on the first-frame path | 1,179,480 bytes | 662,995 bytes |
+| Compiling that JS in V8 (median of 15) | 25.7 ms | 18.8 ms |
+| Data before the office appears, test office with 8 employees, 600 messages, 120 tasks, 30 meetings | 671,251 bytes, 58.7 ms | 30,213 bytes, 3.6 ms |
+| Full data for the same test office | 58.7 ms | 22.0 ms |
+| First Sharp frame, new canvases | 26.4 million pixels | 1.64 million pixels |
+| First frame, canvas calls | 67,103 | 57,137 |
+| First 30 frames, frame JS work (median of 5 runs) | 303.1 ms | 39.5 ms |
+| First 30 frames, canvas calls | 417,381 | 60,724 |
+| Frames that really paint in the first 30 | 16 | 2 |
+| Quiet render after warmup, canvas calls | 3,577 | 3,587 |
+
+The first frame still draws the visible office live, so it is not free;
+what moved is the floor-plan and furniture bake, the history, and the
+chunks nobody needs yet. The idle bake took about 25 slices on that test
+office, one floor-plan cell or furniture up to an 8 ms budget per slice.
+Whether the lag is really gone on the owner's Windows laptop is still the
+final proof; v0.1.3 has not run there yet.
+
+v0.1.2 before it was one fix: the minimal Windows GNU build needs no gcc,
+dlltool, MinGW, or Visual Studio, because Schannel/native-tls is gone and
+Windows HTTPS goes through Windows' own `curl.exe`. Features and data in
+v0.1.3 are the same as v0.1.0.
 
 The API contract matches mexoffice v0.3.15, so the features match:
 
@@ -142,27 +204,28 @@ The API contract matches mexoffice v0.3.15, so the features match:
 
 Measured on the same machine (Linux x86_64, 2026-12-18):
 
-| | mexoffice v0.3.15 (Node) | nexoffice v0.1.2 (Rust) |
+| | mexoffice v0.3.15 (Node) | nexoffice v0.1.3 (Rust) |
 |---|---|---|
-| What the user runs | Node ≥18 + a 3.2 MB folder | one 4.76 MB binary |
+| What the user runs | Node ≥18 + a 3.2 MB folder | one 4.83 MB binary |
 | Runtime to install | Node (the Node binary itself is ~121 MB) | none |
 | Start until answering | 105–135 ms | ~7 ms |
 | UI | same | same (embedded in the binary) |
 | Data | local `data/` JSON | same format, movable |
-| Automated checks | 313 | 56 end-to-end + 12 unit tests |
+| Automated checks | 313 | 65 end-to-end + 12 unit tests |
 
 What you actually feel: no Node to install, a much faster start, and one
 file to share. How fast employees answer is still up to the provider or
 CLI, not the server language — Rust does not make a model reply faster. The
-office graphics are still JavaScript in the browser, so lightness and
-sharpness are the same as before.
+office graphics are still JavaScript in the browser at the same
+sharpness; since v0.1.3 only the opening work is staged, as measured
+above.
 
 ## Not at parity / not yet proven
 
-Honest limits of this v0.1.2:
+Honest limits of this v0.1.3:
 
 - **Fewer tests.** `scripts/verify.mjs` runs a clean copy of the binary and
-  checks 56 things end to end against local mocks (OpenAI-compatible,
+  checks 65 things end to end against local mocks (OpenAI-compatible,
   Anthropic and Gemini providers, CLI, OpenBot, stdio and HTTP MCP, catalog
   presets, permission cards, delegation, meetings, chat, restart).
   mexoffice has 313 checks; edge cases that only exist there have not all
@@ -173,19 +236,17 @@ Honest limits of this v0.1.2:
 - **Simpler PDF extraction.** Literal text in PDF streams is read; the hex
   text and complex kerning the Node version handled are not all covered.
   Scanned PDFs are still never made up.
-- **The binary has only been run and tested on Linux.** Windows/macOS code
-  exists (CLIs via `cmd /C`, per-platform OpenBot folder). For Windows,
-  For v0.1.2, `cargo tree --target x86_64-pc-windows-gnu` is clean of
-  ring/cc/schannel/native-tls, `cargo check` for that target passes, every
-  crate compiles with no MinGW tools present, and the Windows exe was
-  cross-linked from Linux (LLD plus rust-mingw's import libraries; on a
-  Windows laptop the linker is rustup's own). The curl path is tested end
-  to end against local mocks — secret headers, large bodies, gzip, error
-  statuses, same- and cross-origin redirects, timeouts — but with Linux
-  curl, not a real Windows `curl.exe`, and the Windows binary has never
-  been run on a real Windows machine. The first build and run on a Windows
-  laptop is still the real proof. Non-Windows platforms still use rustls,
-  so Linux/macOS builds still use their toolchain's normal C compiler.
+- **v0.1.3 has not run on Windows yet.** v0.1.2 has: the owner built and
+  ran it on a Windows laptop with the minimal GNU toolchain, Sharp
+  graphics did not flicker, and the startup lag he reported from there is
+  what this version fixes. For v0.1.3, `cargo tree --target
+  x86_64-pc-windows-gnu` is still clean of ring/cc/schannel/native-tls and
+  `cargo check` for that target passes from Linux, but that laptop's
+  binary and browser have not yet proven the lag is gone. The curl path is
+  tested end to end against local mocks with Linux curl, not a real
+  Windows `curl.exe`. macOS has not been run at all. Non-Windows platforms
+  still use rustls, so Linux/macOS builds still use their toolchain's
+  normal C compiler.
 - **The HTTP server is small on purpose**: one connection per request, no
   keep-alive, no chunked bodies. Enough for a local browser, not a general
   server.
@@ -199,6 +260,8 @@ Honest limits of this v0.1.2:
 - `src/main.rs` — the whole Rust server: local HTTP, harness, tools and
   permission cards, skills, MCP, task queue, delegation, meetings, chat.
 - `src/mcp_catalog.json` — the same 22-preset catalog the UI shows.
+- `src/public_assets.rs` — the built UI asset manifest: files, cache,
+  and ETags. Generated by the UI build; do not edit by hand.
 - `public/` — the built UI, embedded into the binary at `cargo build`.
 - `ui/` — UI source (React + canvas); `bun scripts/build.mjs` there refreshes
   `public/`.

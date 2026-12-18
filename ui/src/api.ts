@@ -347,6 +347,10 @@ export interface ChatData {
 }
 
 export interface OfficeData {
+  /** True only for the first-frame payload: profile, employees, notes,
+   *  active tasks, approvals, and harness status, with chat history,
+   *  old meetings, skills, and MCP servers still on their way. */
+  boot?: boolean;
   profile: OfficeProfile | null;
   employees: Employee[];
   notes: Note[];
@@ -429,6 +433,10 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 export const api = {
   getOffice: (_args: Record<string, never> = {}) => request<OfficeData>("/api/office"),
+
+  /** Just enough office for the first frame; the full history follows
+   *  in idle time. See OfficeData.boot. */
+  getOfficeBoot: () => request<OfficeData>("/api/office/boot"),
 
   saveProfile: (profile: OfficeProfile) =>
     request<{ profile: OfficeProfile }>("/api/profile", json("PUT", profile)),

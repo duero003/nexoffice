@@ -1,4 +1,4 @@
-//! nexoffice v0.1.2: kantor harness lokal, inti Rust.
+//! nexoffice v0.1.3: kantor harness lokal, inti Rust.
 //!
 //! Versi Rust dari mexoffice (repo lama dibekukan di v0.3.15). UI kantornya
 //! sama — canvas isometrik, karakter, interior 360, chat — tetapi
@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type V = Value;
 
-const VERSION: &str = "0.1.2";
+const VERSION: &str = "0.1.3";
 const MAX_BODY_BYTES: usize = 18_000_000;
 const MAX_IMAGE_DATA_URL: usize = 4_000_000;
 const MAX_CHAT_GROUPS: usize = 40;
@@ -60,9 +60,11 @@ const MAX_SUBTASKS_PER_TASK: usize = 4;
 const MAX_TREE_TASKS: usize = 12;
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
-const INDEX_HTML: &[u8] = include_bytes!("../public/index.html");
-const APP_JS: &[u8] = include_bytes!("../public/app.js");
-const STYLES_CSS: &[u8] = include_bytes!("../public/styles.css");
+/// UI tertanam: halaman, entry, stylesheet, dan chunk ber-hash (kantor,
+/// interior 360, sheet sprite), masing-masing dengan kebijakan cache dan
+/// ETag-nya. Dihasilkan ui/scripts/build.mjs.
+mod public_assets;
+use public_assets::PUBLIC_ASSETS;
 /// Katalog MCP yang sama dengan UI (ui/src/mcpCatalog.mjs), dihasilkan
 /// menjadi JSON supaya binary tidak perlu JavaScript untuk membacanya.
 const MCP_CATALOG_JSON: &str = include_str!("mcp_catalog.json");
@@ -2748,22 +2750,31 @@ fn add_task(current: &mut V, fields: V) -> V {
 
 impl App {
     fn chat_status_for(&self, employee: &V) -> V {
-        let data = self.data();
+        self.chat_status_in(&self.data(), employee)
+    }
+    /// Status dari snapshot yang sudah ada. Jalur kantor dulu mengkloning
+    /// seluruh office.json sekali per karyawan hanya untuk status ini;
+    /// sekarang snapshot yang sama dipakai bersama, dan snapshot boot
+    /// yang hanya membawa tugas aktif tetap memberi status yang benar.
+    fn chat_status_in(&self, data: &V, employee: &V) -> V {
         let brain = self.effective_brain(&self.brain_id_for(employee), None)
             .unwrap_or_else(|_| self.effective_brain("openai", None).expect("openai"));
         let id = s(employee, "id");
-        let running_task = arr(&data, "tasks").into_iter()
+        let empty: Vec<V> = Vec::new();
+        let tasks = data["tasks"].as_array().unwrap_or(&empty);
+        let queue = data["chatQueue"].as_array().unwrap_or(&empty);
+        let running_task = tasks.iter()
             .find(|t| s(t, "npcId") == id && s(t, "status") == "dikerjakan");
-        let running_chat = arr(&data, "chatQueue").iter()
+        let running_chat = queue.iter()
             .any(|j| s(j, "employeeId") == id && s(j, "status") == "dikerjakan");
         let mut base = json!({
-            "queuedChat": arr(&data, "chatQueue").iter()
+            "queuedChat": queue.iter()
                 .filter(|j| s(j, "employeeId") == id && s(j, "status") == "antrean").count(),
-            "queuedTasks": arr(&data, "tasks").iter()
+            "queuedTasks": tasks.iter()
                 .filter(|t| s(t, "npcId") == id && s(t, "status") == "antrean").count(),
-            "taskId": running_task.as_ref().map(|t| t["id"].clone()).unwrap_or(V::Null),
+            "taskId": running_task.map(|t| t["id"].clone()).unwrap_or(V::Null),
         });
-        let (state, label) = if let Some(task) = &running_task {
+        let (state, label) = if let Some(task) = running_task {
             ("sibuk", format!("Sibuk: {}", cut(&collapse_ws(&s(task, "brief")), 90)))
         } else if running_chat {
             ("sibuk", "Sibuk menjawab chat".into())
@@ -2781,17 +2792,16 @@ impl App {
         set(&mut base, "label", json!(label));
         base
     }
-    fn chat_view(&self) -> V {
-        let data = self.data();
-        let mut messages = arr(&data, "chatMessages");
+    fn chat_view(&self, data: &V) -> V {
+        let mut messages = arr(data, "chatMessages");
         messages.sort_by_key(|m| m["id"].as_i64().unwrap_or(0));
         if messages.len() > 1500 { messages.drain(..messages.len() - 1500); }
-        let mut notifications = arr(&data, "notifications");
+        let mut notifications = arr(data, "notifications");
         notifications.sort_by_key(|n| std::cmp::Reverse(n["id"].as_i64().unwrap_or(0)));
         notifications.truncate(100);
         json!({
             "groups": data["chatGroups"], "messages": messages,
-            "files": arr(&data, "chatFiles").iter().map(|file| {
+            "files": arr(data, "chatFiles").iter().map(|file| {
                 let mut view = file.clone();
                 let has = !s(file, "extractedText").is_empty();
                 if let Some(map) = view.as_object_mut() {
@@ -2802,11 +2812,67 @@ impl App {
             }).collect::<Vec<_>>(),
             "queue": data["chatQueue"], "notifications": notifications,
             "settings": data["chatSettings"],
-            "statuses": self.employees().iter()
-                .map(|e| (s(e, "id"), self.chat_status_for(e))).collect::<Map<_, _>>(),
-            "capabilities": self.employees().iter()
+            "statuses": arr(data, "employees").iter()
+                .map(|e| (s(e, "id"), self.chat_status_in(data, e))).collect::<Map<_, _>>(),
+            "capabilities": arr(data, "employees").iter()
                 .map(|e| (s(e, "id"), self.capabilities_for(e))).collect::<Map<_, _>>(),
             "rooms": CHAT_ROOMS.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
+        })
+    }
+    /// Kantor untuk frame pertama saja: profil, karyawan, papan catatan,
+    /// tugas yang benar-benar aktif, kartu izin, dan status harness.
+    /// Riwayat chat, berkas, rapat lama, skill, server MCP, dan memori
+    /// kantor tidak ikut; browser mengambil data penuhnya di waktu idle
+    /// setelah kantor tampil. Bidang yang diambil dikloning satu-satu di
+    /// bawah lock, jadi office.json yang besar tidak pernah dikloning
+    /// utuh untuk membuka kantor. Notifikasi ikut supaya yang belum
+    /// dibaca tidak meletup sebagai notifikasi baru saat data penuh tiba.
+    fn office_boot(&self) -> V {
+        let (profile, employees, mut notes, tasks, groups, queue, settings, mut notifications) = {
+            let data = self.data.lock().expect("data");
+            let empty: Vec<V> = Vec::new();
+            let tasks: Vec<V> = data["tasks"].as_array().unwrap_or(&empty).iter()
+                .filter(|t| ["dikerjakan", "antrean"].contains(&s(t, "status").as_str()))
+                .cloned().collect();
+            (
+                data["profile"].clone(),
+                arr(&data, "employees"),
+                arr(&data, "notes"),
+                tasks,
+                data["chatGroups"].clone(),
+                data["chatQueue"].clone(),
+                data["chatSettings"].clone(),
+                arr(&data, "notifications"),
+            )
+        };
+        notes.sort_by_key(|n| n["id"].as_i64().unwrap_or(0));
+        notifications.sort_by_key(|n| std::cmp::Reverse(n["id"].as_i64().unwrap_or(0)));
+        notifications.truncate(100);
+        // Snapshot kecil untuk status: tugas aktif plus antrean chat
+        // memang semua yang dibaca chat_status_in.
+        let snapshot = json!({"tasks": tasks, "chatQueue": queue});
+        let statuses: Map<String, V> = employees.iter()
+            .map(|e| (s(e, "id"), self.chat_status_in(&snapshot, e))).collect();
+        let capabilities: Map<String, V> = employees.iter()
+            .map(|e| (s(e, "id"), self.capabilities_for(e))).collect();
+        json!({
+            "boot": true,
+            "profile": profile, "employees": employees, "notes": notes,
+            "tasks": snapshot["tasks"], "meetings": [], "skills": [],
+            "mcpServers": [], "officeMemory": "",
+            "approvals": self.approvals.lock().expect("izin").values()
+                .map(|a| a.card.clone()).collect::<Vec<_>>(),
+            "harness": self.harness_status(),
+            "chat": {
+                "groups": groups, "messages": [], "files": [],
+                "queue": snapshot["chatQueue"], "notifications": notifications,
+                "settings": settings,
+                "statuses": statuses,
+                "capabilities": capabilities,
+                "rooms": CHAT_ROOMS.iter()
+                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .collect::<Vec<_>>(),
+            },
         })
     }
     fn validate_chat_group(&self, raw: &V) -> Res<V> {
@@ -4375,6 +4441,9 @@ fn handle_api(app: &Arc<App>, method: &str, path: &str, query: &str, body: &V) -
     if method == "GET" && path == "/api/health" {
         return ok(json!({"ok": true, "name": "nexoffice", "version": VERSION}));
     }
+    if method == "GET" && path == "/api/office/boot" {
+        return ok(app.office_boot());
+    }
     if method == "GET" && path == "/api/office" {
         let data = app.data();
         let mut notes = arr(&data, "notes");
@@ -4393,7 +4462,7 @@ fn handle_api(app: &Arc<App>, method: &str, path: &str, query: &str, body: &V) -
             "officeMemory": data["officeMemory"],
             "approvals": app.approvals.lock().expect("izin").values()
                 .map(|a| a.card.clone()).collect::<Vec<_>>(),
-            "harness": app.harness_status(), "chat": app.chat_view(),
+            "harness": app.harness_status(), "chat": app.chat_view(&data),
         }));
     }
     if method == "PUT" && path == "/api/profile" {
@@ -5065,28 +5134,46 @@ fn player_name_of(body: &V) -> Res<String> {
         "Nama pemilik", 1, 40)
 }
 
-/// UI tertanam di binary; tidak ada file lain yang disajikan.
-fn handle_static(method: &str, path: &str) -> Res<Response> {
+/// UI tertanam di binary; tidak ada file lain yang disajikan. Chunk
+/// ber-hash boleh di-cache browser selamanya karena build baru memberi
+/// nama baru; halaman, entry, dan stylesheet namanya tetap, jadi mereka
+/// revalidasi lewat ETag dan menjawab 304 kalau tidak berubah. Buka
+/// kantor kedua kali tidak mengunduh ulang UI-nya.
+fn handle_static(method: &str, path: &str, if_none_match: Option<&str>) -> Res<Response> {
     if method != "GET" && method != "HEAD" {
         return Err(HttpError(405, "Method tidak didukung.".into()));
     }
-    let (body, content_type): (&[u8], &str) = match path {
-        "/" | "/index.html" => (INDEX_HTML, "text/html; charset=utf-8"),
-        "/app.js" => (APP_JS, "text/javascript; charset=utf-8"),
-        "/styles.css" => (STYLES_CSS, "text/css; charset=utf-8"),
-        other if Path::new(other).extension().is_some() => {
+    let wanted = if path == "/" { "/index.html" } else { path };
+    let asset = match PUBLIC_ASSETS.iter().find(|asset| asset.path == wanted) {
+        Some(asset) => asset,
+        None if Path::new(wanted).extension().is_some() => {
             return Err(not_found("File tidak ditemukan."));
         }
-        _ => (INDEX_HTML, "text/html; charset=utf-8"),
+        None => PUBLIC_ASSETS.iter().find(|asset| asset.path == "/index.html")
+            .expect("index.html tertanam"),
     };
+    let headers = vec![
+        ("Cache-Control".into(), asset.cache_control.into()),
+        ("ETag".into(), asset.etag.into()),
+        ("Content-Security-Policy".into(),
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'".into()),
+    ];
+    let unchanged = if_none_match.is_some_and(|value| {
+        value.split(',').any(|candidate| {
+            let candidate = candidate.trim().trim_start_matches("W/");
+            candidate == "*" || candidate == asset.etag
+        })
+    });
+    if unchanged {
+        return Ok(Response {
+            status: 304, content_type: asset.content_type.into(),
+            body: Vec::new(), headers,
+        });
+    }
     Ok(Response {
-        status: 200, content_type: content_type.into(),
-        body: if method == "HEAD" { Vec::new() } else { body.to_vec() },
-        headers: vec![
-            ("Cache-Control".into(), "no-cache".into()),
-            ("Content-Security-Policy".into(),
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'".into()),
-        ],
+        status: 200, content_type: asset.content_type.into(),
+        body: if method == "HEAD" { Vec::new() } else { asset.bytes.to_vec() },
+        headers,
     })
 }
 
@@ -5099,6 +5186,7 @@ fn serve_connection(app: Arc<App>, mut stream: std::net::TcpStream) {
     let method = parts.next().unwrap_or("GET").to_string();
     let target = parts.next().unwrap_or("/").to_string();
     let mut content_length = 0usize;
+    let mut if_none_match: Option<String> = None;
     loop {
         let mut line = String::new();
         match reader.read_line(&mut line) {
@@ -5108,6 +5196,8 @@ fn serve_connection(app: Arc<App>, mut stream: std::net::TcpStream) {
                 if let Some((key, value)) = line.split_once(':') {
                     if key.trim().eq_ignore_ascii_case("content-length") {
                         content_length = value.trim().parse().unwrap_or(0);
+                    } else if key.trim().eq_ignore_ascii_case("if-none-match") {
+                        if_none_match = Some(value.trim().to_string());
                     }
                 }
             }
@@ -5130,7 +5220,7 @@ fn serve_connection(app: Arc<App>, mut stream: std::net::TcpStream) {
             } else { json!({}) };
             handle_api(&app, &method, &path, &query, &body)
         } else {
-            handle_static(&method, &url_decode(&path))
+            handle_static(&method, &url_decode(&path), if_none_match.as_deref())
         }
     })();
     let response = match outcome {
@@ -5139,7 +5229,8 @@ fn serve_connection(app: Arc<App>, mut stream: std::net::TcpStream) {
             json!({"error": error.1})),
     };
     let reason = match response.status {
-        200 => "OK", 201 => "Created", 202 => "Accepted", 400 => "Bad Request",
+        200 => "OK", 201 => "Created", 202 => "Accepted", 304 => "Not Modified",
+        400 => "Bad Request",
         403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
         409 => "Conflict", 413 => "Payload Too Large", 502 => "Bad Gateway",
         504 => "Gateway Timeout", _ => "Internal Server Error",

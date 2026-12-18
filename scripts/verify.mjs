@@ -205,11 +205,50 @@ while (Date.now() - startedAt < 10000) {
   await sleep(25);
 }
 const startupMs = Date.now() - startedAt;
-check("health", health?.data?.name === "nexoffice" && health?.data?.version === "0.1.2", serverLog);
+check("health", health?.data?.name === "nexoffice" && health?.data?.version === "0.1.3", serverLog);
 const home = await fetch(`${APP}/`).then((r) => r.text());
 check("UI tertanam", home.includes("nexoffice") && home.includes("app.js"));
 const appJs = await fetch(`${APP}/app.js`);
-check("app.js tertanam", appJs.status === 200 && (await appJs.text()).length > 500000);
+const appJsText = await appJs.text();
+check("app.js tertanam", appJs.status === 200 && appJsText.length > 300000);
+check("entry revalidasi, bukan cache selamanya",
+  appJs.headers.get("cache-control") === "no-cache" && Boolean(appJs.headers.get("etag")));
+const revalidated = await fetch(`${APP}/app.js`,
+  { headers: { "If-None-Match": appJs.headers.get("etag") } });
+check("ETag cocok menjawab 304", revalidated.status === 304 && (await revalidated.text()) === "");
+// Jalur frame pertama: app.js plus chunk bersama yang di-preload halaman.
+// Interior 360 dan dua sheet sprite hanya boleh muncul sebagai dynamic
+// import, tidak pernah di-preload.
+const preloads = [...home.matchAll(/modulepreload" href="\.\/([^"]+)"/g)].map((m) => m[1]);
+check("chunk bersama di-preload", preloads.length >= 1, preloads.join(", "));
+let sharedText = "";
+let sharedImmutable = true;
+for (const file of preloads) {
+  const response = await fetch(`${APP}/${file}`);
+  sharedImmutable &&= response.status === 200
+    && (response.headers.get("cache-control") || "").includes("immutable");
+  sharedText += await response.text();
+}
+check("chunk ber-hash immutable", sharedImmutable);
+const lazyChunks = [...new Set(
+  [...`${appJsText}\n${sharedText}`.matchAll(/import\("\.\/([^"]+\.js)"\)/g)].map((m) => m[1]),
+)];
+check("interior dan sheet sprite lazy",
+  ["room3d-", "characterSheet-", "walkingSheet-"].every((prefix) =>
+    lazyChunks.some((file) => file.startsWith(prefix)))
+  && lazyChunks.every((file) => !preloads.includes(file)),
+  lazyChunks.join(", "));
+let lazyServed = true;
+for (const file of lazyChunks) {
+  const response = await fetch(`${APP}/${file}`);
+  lazyServed &&= response.status === 200
+    && (response.headers.get("cache-control") || "").includes("immutable");
+  await response.text();
+}
+check("chunk lazy tersaji dari binary", lazyServed);
+check("JS frame pertama di bawah bundle lama",
+  appJsText.length + sharedText.length < 800000,
+  `${appJsText.length + sharedText.length} byte`);
 
 let data = await office();
 check("kantor awal kosong", data.employees.length === 0 && data.profile === null);
@@ -435,6 +474,20 @@ data = await office();
 check("data persisten setelah restart", data.employees.length === 2 && data.meetings.length === 1
   && data.chat.groups.length === 2);
 check("status koneksi persisten", data.harness.brains.custom.connection.state === "terhubung");
+// Boot frame pertama: orang dan statusnya ada, riwayatnya menyusul.
+const boot = (await api("GET", "/api/office/boot")).data;
+check("boot membawa kantor, bukan riwayat", boot.boot === true
+  && boot.employees.length === data.employees.length
+  && boot.notes.length === data.notes.length
+  && boot.chat.messages.length === 0 && boot.chat.files.length === 0
+  && boot.meetings.length === 0 && boot.skills.length === 0
+  && boot.mcpServers.length === 0
+  && boot.tasks.every((t) => t.status === "dikerjakan" || t.status === "antrean")
+  && Object.keys(boot.chat.statuses).length === data.employees.length
+  && data.chat.messages.length > 0 && data.meetings.length === 1);
+check("boot lebih kecil dari data penuh",
+  JSON.stringify(boot).length < JSON.stringify(data).length,
+  `${JSON.stringify(boot).length} lawan ${JSON.stringify(data).length} byte`);
 again.kill("SIGTERM");
 mock.close();
 figmaMock.close();

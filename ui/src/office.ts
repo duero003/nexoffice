@@ -1,7 +1,8 @@
 // The living isometric office: map, furniture, characters, walking, and small talk.
 // Everything is drawn on one canvas. The eight library characters are small
-// embedded sprite sheets; a fresh office starts with none of them hired.
-import { CHARACTER_SHEET, WALKING_SHEET } from "./assets";
+// embedded sprite sheets in their own chunks; a fresh office starts with
+// none of them hired, and the first frame never waits for a sheet.
+import { scheduleIdle, type IdleSlice } from "./idle";
 import {
   canvasPixelRatio,
   createAdaptiveResolution,
@@ -669,7 +670,7 @@ export interface Pose {
 
 /**
  * The library characters: one small WebP sheet (8 characters x front,
- * right, left, back), embedded as text in assets.ts. Drawing a sprite is
+ * right, left, back), embedded as text in its own chunk. Drawing a sprite is
  * one blit — cheaper than the code-drawn stand-in it replaces.
  */
 const SPRITE_ROWS: Record<string, number> = {
@@ -685,13 +686,76 @@ const SPRITE_ROWS: Record<string, number> = {
 const SPRITE_COLS: Record<Dir, number> = { down: 0, right: 1, left: 2, up: 3 };
 const CELL_W = 112;
 const CELL_H = 168;
-const spriteImg: HTMLImageElement | null = typeof Image !== "undefined" ? new Image() : null;
-if (spriteImg) spriteImg.src = CHARACTER_SHEET;
+// The sheets are separate chunks, parsed and decoded off the first-frame
+// path. The standing sheet starts as soon as this module loads, in
+// parallel with the boot data; the walking sheet is only asked for in
+// idle time after the office is already on screen. Until a sheet is
+// ready the code-drawn stand-in character covers for it, so nobody is
+// ever missing from the floor.
+let spriteImg: HTMLImageElement | null = null;
+let walkImg: HTMLImageElement | null = null;
 const spritesReady = () => Boolean(spriteImg && spriteImg.complete && spriteImg.naturalWidth > 0);
-
-const walkImg: HTMLImageElement | null = typeof Image !== "undefined" ? new Image() : null;
-if (walkImg) walkImg.src = WALKING_SHEET;
 const walkReady = () => Boolean(walkImg && walkImg.complete && walkImg.naturalWidth > 0);
+
+const characterImageListeners = new Set<() => void>();
+function notifyCharacterImages() {
+  for (const listener of [...characterImageListeners]) listener();
+}
+/** Told when a sprite sheet or an uploaded character finishes decoding. */
+export function subscribeCharacterImages(listener: () => void): () => void {
+  characterImageListeners.add(listener);
+  return () => { characterImageListeners.delete(listener); };
+}
+
+async function decodeSheet(src: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === "undefined") return null;
+  const img = new Image();
+  img.decoding = "async";
+  img.src = src;
+  try {
+    await img.decode();
+  } catch {
+    return null;
+  }
+  return img.naturalWidth > 0 ? img : null;
+}
+
+let standingPromise: Promise<boolean> | null = null;
+export function prepareStandingSprites(): Promise<boolean> {
+  if (spritesReady()) return Promise.resolve(true);
+  standingPromise ??= import("./characterSheet")
+    .then(async ({ CHARACTER_SHEET }) => {
+      spriteImg = await decodeSheet(CHARACTER_SHEET);
+      if (spriteImg) notifyCharacterImages();
+      return Boolean(spriteImg);
+    })
+    .catch(() => false);
+  return standingPromise;
+}
+
+let walkingPromise: Promise<boolean> | null = null;
+export function prepareWalkingSprites(): Promise<boolean> {
+  if (walkReady()) return Promise.resolve(true);
+  walkingPromise ??= import("./walkingSheet")
+    .then(async ({ WALKING_SHEET }) => {
+      walkImg = await decodeSheet(WALKING_SHEET);
+      if (walkImg) notifyCharacterImages();
+      return Boolean(walkImg);
+    })
+    .catch(() => false);
+  return walkingPromise;
+}
+
+/** Both sheets, for the 360 interior, which is itself loaded lazily. */
+export async function prepareCharacterSprites(): Promise<boolean> {
+  const [standing, walking] = await Promise.all([
+    prepareStandingSprites(),
+    prepareWalkingSprites(),
+  ]);
+  return standing && walking;
+}
+
+if (typeof window !== "undefined") void prepareStandingSprites();
 
 /**
  * Walking uses separated body parts after the old
@@ -842,8 +906,10 @@ function uploadedImage(url: string): HTMLImageElement | null {
   let img = uploadedImages.get(url);
   if (!img) {
     img = new Image();
+    img.decoding = "async";
     img.src = url;
     uploadedImages.set(url, img);
+    void img.decode().then(notifyCharacterImages).catch(() => {});
   }
   return img;
 }
@@ -1314,8 +1380,10 @@ export function drawAvatar(canvas: HTMLCanvasElement, look: Appearance, bg: stri
     }, h * 0.92)) return;
   }
   if (look.sprite) {
-    if (!spritesReady() && spriteImg) {
-      spriteImg.addEventListener("load", () => drawAvatar(canvas, look, bg), { once: true });
+    if (!spritesReady()) {
+      void prepareStandingSprites().then((ready) => {
+        if (ready) drawAvatar(canvas, look, bg);
+      });
     }
     if (drawSprite(c, w / 2, h * 0.94, look.sprite, {
       dir: "down", phase: 0, gait: 0, pace: 0, moving: false, sitting: false,
@@ -1791,6 +1859,13 @@ interface Entity {
 /** One static piece of furniture, painted once and blitted after that. */
 interface BakedSprite { img: HTMLCanvasElement; x: number; y: number; w: number; h: number }
 
+/** One cell of the baked denah. The background used to be two building
+ *  sized tiles painted inside the first frame; it is now a grid of small
+ *  tiles baked in idle time, nearest the camera first, at exactly the
+ *  same bake scale. A tile that is not baked yet is drawn live, clipped
+ *  to the missing cells, so the first frame is complete and sharp. */
+interface BackgroundTile { id: string; x: number; y: number; w: number; h: number }
+
 function mug(c: Ctx, x: number, y: number, col: string) {
   box(c, x - 5, y - 8, 10, 9, col, 2.5, "rgba(43,33,25,0.7)");
   ellipse(c, x, y - 8, 5, 2.2, "#5a3d26");
@@ -1822,10 +1897,11 @@ const WALL_H = 132;
  * Static art (floors, walls, furniture, screens) is baked once at this
  * many pixels per projected pixel and blitted after that, so a frame is a
  * few dozen blits plus the people, not thousands of paths. The scale comes
- * from the visual quality setting: Automatic deliberately keeps the two
- * building-sized background tiles and every furniture sprite well below
- * the old always-2x memory load, Light goes lower, and Sharp is there for
- * a computer whose GPU is happy with it.
+ * from the visual quality setting: Automatic deliberately keeps the
+ * background cells and every furniture sprite well below the old
+ * always-2x memory load, Light goes lower, and Sharp is there for a
+ * computer whose GPU is happy with it. The bake itself happens in idle
+ * time behind the first frame, at whatever scale the mode promises.
  */
 let BAKE_SCALE = visualProfile("otomatis").bakeScale;
 
@@ -2011,13 +2087,16 @@ function drawFloors(c: Ctx, s: Scene) {
   box3(c, 724, 948, 84, 20, -24, 8, { top: "#8b959c", sw: "#525d64", se: "#3f484f" });
 
   const flecks = (x: number, y: number, w: number, h: number, col: string) => {
+    // One path for the whole carpet: thousands of flecks, one fill.
     c.fillStyle = col;
+    c.beginPath();
     for (let fy = y + 8; fy < y + h - 4; fy += 17) {
       for (let fx = x + 8 + ((fy * 7) % 13); fx < x + w - 4; fx += 19) {
-        c.fillRect(fx, fy, 3.2, 3.2);
-        c.fillRect(fx + 9, fy + 8, 2.6, 2.6);
+        c.rect(fx, fy, 3.2, 3.2);
+        c.rect(fx + 9, fy + 8, 2.6, 2.6);
       }
     }
+    c.fill();
   };
   const carpet = (x: number, y: number, w: number, h: number, base: string, fleck: string) => {
     c.fillStyle = base;
@@ -2030,8 +2109,10 @@ function drawFloors(c: Ctx, s: Scene) {
     c.fillStyle = base;
     c.fillRect(x, y, w, h);
     c.strokeStyle = line; c.lineWidth = 1.7;
-    for (let gx = x; gx <= x + w; gx += step) { c.beginPath(); c.moveTo(gx, y); c.lineTo(gx, y + h); c.stroke(); }
-    for (let gy = y; gy <= y + h; gy += step) { c.beginPath(); c.moveTo(x, gy); c.lineTo(x + w, gy); c.stroke(); }
+    c.beginPath();
+    for (let gx = x; gx <= x + w; gx += step) { c.moveTo(gx, y); c.lineTo(gx, y + h); }
+    for (let gy = y; gy <= y + h; gy += step) { c.moveTo(x, gy); c.lineTo(x + w, gy); }
+    c.stroke();
   };
   const wood = (x: number, y: number, w: number, h: number) => {
     c.fillStyle = "#c3a173";
@@ -5359,6 +5440,27 @@ function followPath(p: Person, cruise: number, dt: number): boolean {
   return p.path.length === 0;
 }
 
+/** Polling and the full-history fetch hand back fresh objects with the
+ *  same contents. Comparing values keeps an unchanged office from
+ *  repainting itself just because the network answered. */
+function sameProfile(a: OfficeProfile, b: OfficeProfile): boolean {
+  return (
+    a.displayName === b.displayName &&
+    a.officeName === b.officeName &&
+    a.status === b.status &&
+    a.worship === b.worship &&
+    a.prayerCity === b.prayerCity &&
+    a.skin === b.skin &&
+    a.hairStyle === b.hairStyle &&
+    a.hairColor === b.hairColor &&
+    a.shirt === b.shirt &&
+    a.pants === b.pants &&
+    a.accessory === b.accessory &&
+    a.sprite === b.sprite &&
+    a.imageUrl === b.imageUrl
+  );
+}
+
 export class OfficeGame {
   private canvas: HTMLCanvasElement;
   private ctx: Ctx;
@@ -5380,7 +5482,10 @@ export class OfficeGame {
   private followNpcId: string | null = null;
   private ro: ResizeObserver | null = null;
   private destroyed = false;
-  private bgCache: { key: string; tiles: Array<{ x: number; img: HTMLCanvasElement }> } | null = null;
+  /** Baked denah tiles by cell id, filled in idle time after the first
+   *  frame. A missing cell is drawn live, never left blank. */
+  private bgTiles = new Map<string, HTMLCanvasElement>();
+  private bgKey = "";
   private skyCache: { key: string; img: HTMLCanvasElement } | null = null;
   private dpr = 1;
   /** Baked static furniture by entity id; null = does not fit the bake
@@ -5388,6 +5493,20 @@ export class OfficeGame {
   private spriteCache = new Map<number, BakedSprite | null>();
   private spriteKey = "";
   private probe: HTMLCanvasElement | null = null;
+  /** The warmup: denah cells and static furniture still waiting for an
+   *  idle slice, plus the scene they must be baked from. Only work the
+   *  camera can see is baked, nearest first, so GPU memory stays where
+   *  the old in-frame bake kept it and dragging to a new wing queues
+   *  that wing by itself. */
+  private warmupTiles: BackgroundTile[] = [];
+  private warmupFurniture: Entity[] = [];
+  private warmupScene: Scene | null = null;
+  private warmupNeedsQueue = true;
+  private warmupCancel: (() => void) | null = null;
+  private warmupSliceCount = 0;
+  private firstFramePainted = false;
+  private walkingCancel: (() => void) | null = null;
+  private unsubscribeCharacterImages: (() => void) | null = null;
   /** Debug override for the siang-malam cycle; null follows the real clock. */
   private forcedHour: number | null = null;
   /** The room the camera is zoomed into, if any. */
@@ -5439,7 +5558,6 @@ export class OfficeGame {
   /** The shell's motion setting: bubbles stand still when this is on. */
   private reducedMotion = false;
   private renderDirty = true;
-  private bakePending = true;
   private lastRenderAt = 0;
   private lastActiveRenderAt = 0;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -5486,6 +5604,16 @@ export class OfficeGame {
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.ro = new ResizeObserver(() => this.scheduleResize());
     this.ro.observe(canvas);
+    this.unsubscribeCharacterImages = subscribeCharacterImages(() => {
+      if (this.destroyed) return;
+      // A sheet landing mid warmup does not force one more heavy live
+      // repaint: the idle render that follows the visible bake picks
+      // the real sprites up. Any real movement renders them at once.
+      if (!this.firstFramePainted || !this.warmupVisiblePending()) {
+        this.renderDirty = true;
+      }
+      this.scheduleLoop();
+    });
     this.resize();
     this.last = performance.now();
     this.scheduleLoop();
@@ -5494,6 +5622,11 @@ export class OfficeGame {
   destroy() {
     this.destroyed = true;
     this.stopLoop();
+    this.cancelWarmupSlice();
+    this.walkingCancel?.();
+    this.walkingCancel = null;
+    this.unsubscribeCharacterImages?.();
+    this.unsubscribeCharacterImages = null;
     if (this.resizeTimer) clearTimeout(this.resizeTimer);
     this.resizeTimer = null;
     this.ro?.disconnect();
@@ -5512,6 +5645,7 @@ export class OfficeGame {
     this.documentHidden = document.hidden;
     if (this.documentHidden) {
       this.stopLoop();
+      this.cancelWarmupSlice();
       this.keys.clear();
       return;
     }
@@ -5519,6 +5653,7 @@ export class OfficeGame {
     this.framePacer.reset();
     this.renderDirty = true;
     this.scheduleLoop();
+    this.scheduleWarmup();
   };
 
   /** One loop, ever: scheduling while a frame is pending does nothing. */
@@ -5590,12 +5725,22 @@ export class OfficeGame {
       this.update(dt);
       if (state.renderOffice) {
         const profile = visualProfile(this.visualQuality);
-        const active = this.renderDirty || this.bakePending || this.sceneActive(before);
+        const active = this.renderDirty || this.sceneActive(before);
         const idleDue = now - this.lastRenderAt >= 1000 / profile.idleFps;
-        if (active || idleDue) {
+        // Baking no longer counts as activity. While the visible denah
+        // and furniture are still warming up behind the first frame, an
+        // unchanged office is not repainted live at the idle cadence:
+        // the frame already on screen stays, and the idle slices get
+        // the whole budget. Movement, a drag, or a real change still
+        // renders at once, live where the bake has not reached.
+        if (active || (idleDue && !this.warmupVisiblePending())) {
           this.render();
           this.renderDirty = false;
           this.lastRenderAt = now;
+          if (!this.firstFramePainted) {
+            this.firstFramePainted = true;
+            this.afterFirstFrame();
+          }
           if (active) {
             const sinceActive = this.lastActiveRenderAt ? now - this.lastActiveRenderAt : 0;
             this.lastActiveRenderAt = now;
@@ -5639,6 +5784,7 @@ export class OfficeGame {
     this.panelPaused = paused;
     if (paused) {
       this.stopLoop();
+      this.cancelWarmupSlice();
       this.keys.clear();
       return;
     }
@@ -5646,6 +5792,7 @@ export class OfficeGame {
     this.framePacer.reset();
     this.renderDirty = true;
     this.scheduleLoop();
+    this.scheduleWarmup();
   }
 
   setVisualQuality(quality: VisualQuality) {
@@ -5656,11 +5803,14 @@ export class OfficeGame {
     this.framePacer = createFramePacer(profile.fps);
     this.adaptiveResolution = createAdaptiveResolution(next);
     setBakeScale(profile.bakeScale);
-    this.bgCache = null;
+    this.bgTiles.clear();
+    this.bgKey = "";
     this.skyCache = null;
     this.spriteCache.clear();
     this.spriteKey = "";
-    this.bakePending = true;
+    this.warmupTiles = [];
+    this.warmupFurniture = [];
+    this.warmupNeedsQueue = true;
     this.renderDirty = true;
     this.lastActiveRenderAt = 0;
     this.resize(true);
@@ -5668,6 +5818,7 @@ export class OfficeGame {
   }
 
   setProfile(profile: OfficeProfile) {
+    if (sameProfile(this.profile, profile)) return;
     this.profile = { ...profile };
     setWorshipLayout(profile.worship);
     this.renderDirty = true;
@@ -5709,8 +5860,10 @@ export class OfficeGame {
    * atrium and walks to their own workstation.
    */
   setEmployees(defs: NpcDef[]) {
+    const next = defs.slice(0, MAX_EMPLOYEES);
+    if (JSON.stringify(next) === JSON.stringify(this.npcs.map((npc) => npc.def))) return;
     const existing = new Map(this.npcs.map((npc) => [npc.def.id, npc]));
-    this.npcs = defs.slice(0, MAX_EMPLOYEES).map((def, index) => {
+    this.npcs = next.map((def, index) => {
       const old = existing.get(def.id);
       if (old) {
         old.def = def;
@@ -5794,6 +5947,7 @@ export class OfficeGame {
     this.interiorActive = active;
     this.roomClickSequence = null;
     if (active) {
+      this.cancelWarmupSlice();
       this.keys.clear();
       this.hoveredRoomId = null;
       this.pointerPress = null;
@@ -5804,6 +5958,7 @@ export class OfficeGame {
       this.renderDirty = true;
     }
     this.scheduleLoop();
+    if (!active) this.scheduleWarmup();
   }
 
   /**
@@ -5895,6 +6050,10 @@ export class OfficeGame {
     return date;
   }
   setNotes(notes: BoardNote[]) {
+    if (
+      notes.length === this.notes.length &&
+      notes.every((note, i) => note.text === this.notes[i]?.text && note.color === this.notes[i]?.color)
+    ) return;
     this.notes = notes;
     this.renderDirty = true;
   }
@@ -5904,6 +6063,11 @@ export class OfficeGame {
    * (or studio, or lobby post) and stay there working until it is done.
    */
   setWorking(working: Record<string, string>) {
+    const keys = Object.keys(working);
+    if (
+      keys.length === Object.keys(this.working).length &&
+      keys.every((key) => this.working[key] === working[key])
+    ) return;
     this.working = working;
     this.renderDirty = true;
   }
@@ -7168,6 +7332,179 @@ export class OfficeGame {
       scale,
     };
   }
+  /** What the camera can see right now, in isometric world coordinates. */
+  private viewBounds(): { x0: number; y0: number; x1: number; y1: number } {
+    const { w, h, scale } = this.view;
+    return {
+      x0: this.cam.x - w / scale / 2,
+      y0: this.cam.y - h / scale / 2,
+      x1: this.cam.x + w / scale / 2,
+      y1: this.cam.y + h / scale / 2,
+    };
+  }
+
+  /** The denah as a grid of small cells: six across, four down. At the
+   *  Sharp bake scale of 2 one cell is about a megapixel, against the
+   *  two 11.7 megapixel tiles the first frame used to paint at once.
+   *  The scale itself is unchanged, so Sharp stays exactly as sharp. */
+  private backgroundGeometry(): BackgroundTile[] {
+    const pad = 24;
+    const ox = ISO_BOUNDS.minX - pad;
+    const oy = ISO_BOUNDS.minY - pad;
+    const fullW = ISO_BOUNDS.maxX - ISO_BOUNDS.minX + pad * 2;
+    const fullH = ISO_BOUNDS.maxY - ISO_BOUNDS.minY + pad * 2;
+    const cols = 6;
+    const rows = 4;
+    const tileW = Math.ceil(fullW / cols);
+    const tileH = Math.ceil(fullH / rows);
+    const tiles: BackgroundTile[] = [];
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const x = col * tileW;
+        const y = row * tileH;
+        tiles.push({
+          id: `${col}x${row}`,
+          x: ox + x,
+          y: oy + y,
+          w: Math.min(tileW, fullW - x),
+          h: Math.min(tileH, fullH - y),
+        });
+      }
+    }
+    return tiles;
+  }
+
+  private tileVisible(tile: BackgroundTile, b: { x0: number; y0: number; x1: number; y1: number }): boolean {
+    return tile.x < b.x1 + 60 && tile.x + tile.w > b.x0 - 60 &&
+      tile.y < b.y1 + 60 && tile.y + tile.h > b.y0 - 60;
+  }
+
+  /** The same reach the renderer uses: an unbaked piece can paint this
+   *  far from its anchor, so this is what counts as on screen. */
+  private entityNear(e: Entity, b: { x0: number; y0: number; x1: number; y1: number }): boolean {
+    return e.sx === undefined || e.sy === undefined ||
+      (e.sx > b.x0 - 360 && e.sx < b.x1 + 360 && e.sy > b.y0 - 190 && e.sy < b.y1 + 340);
+  }
+
+  /** Whether bake work the camera can actually see is still waiting. */
+  private warmupVisiblePending(): boolean {
+    if (!this.warmupTiles.length && !this.warmupFurniture.length) return false;
+    const b = this.viewBounds();
+    return this.warmupTiles.some((tile) => this.tileVisible(tile, b)) ||
+      this.warmupFurniture.some((e) => this.entityNear(e, b));
+  }
+
+  /** The office is on screen. Only now may the heavy opening work start:
+   *  the bake warmup in idle slices, and the walking sheet behind it. */
+  private afterFirstFrame() {
+    this.scheduleWarmup();
+    this.walkingCancel = scheduleIdle(() => {
+      this.walkingCancel = null;
+      void prepareWalkingSprites();
+    }, 3000);
+  }
+
+  private cancelWarmupSlice() {
+    this.warmupCancel?.();
+    this.warmupCancel = null;
+  }
+
+  private scheduleWarmup() {
+    if (
+      this.destroyed || this.documentHidden || this.panelPaused || this.interiorActive ||
+      this.warmupCancel || !this.warmupVisiblePending()
+    ) return;
+    this.warmupCancel = scheduleIdle((slice) => {
+      this.warmupCancel = null;
+      this.runWarmupSlice(slice);
+    }, 500);
+  }
+
+  /** The visible waiting cell nearest the camera. */
+  private takeWarmupTile(): BackgroundTile | null {
+    const b = this.viewBounds();
+    const pool = this.warmupTiles.filter((tile) => this.tileVisible(tile, b));
+    let best: BackgroundTile | null = null;
+    let bestDist = Infinity;
+    for (const tile of pool) {
+      const dist = Math.hypot(tile.x + tile.w / 2 - this.cam.x, tile.y + tile.h / 2 - this.cam.y);
+      if (dist < bestDist) { best = tile; bestDist = dist; }
+    }
+    if (best) this.warmupTiles = this.warmupTiles.filter((tile) => tile !== best);
+    return best;
+  }
+
+  /** The visible waiting furniture piece nearest the camera. */
+  private takeWarmupFurniture(): Entity | null {
+    const b = this.viewBounds();
+    const pool = this.warmupFurniture.filter((e) => this.entityNear(e, b));
+    let best: Entity | null = null;
+    let bestDist = Infinity;
+    for (const e of pool) {
+      const dist = Math.hypot((e.sx ?? this.cam.x) - this.cam.x, (e.sy ?? this.cam.y) - this.cam.y);
+      if (dist < bestDist) { best = e; bestDist = dist; }
+    }
+    if (best) this.warmupFurniture = this.warmupFurniture.filter((e) => e !== best);
+    return best;
+  }
+
+  /**
+   * One idle slice of opening work. A denah cell is a whole slice by
+   * itself, because painting floors and walls is a full traversal even
+   * clipped small; furniture pieces share a slice until the budget the
+   * browser offered is used. The two alternate, so the part of the
+   * office on screen becomes cheap blits within the first second. The
+   * rest of the building waits until the camera goes there, exactly
+   * like the old bake, so idle time never grows GPU memory on its own.
+   */
+  private runWarmupSlice(slice: IdleSlice) {
+    if (this.destroyed || this.documentHidden || this.panelPaused || this.interiorActive) return;
+    const scene = this.warmupScene;
+    if (!scene) return;
+    const b = this.viewBounds();
+    const visibleTile = this.warmupTiles.some((tile) => this.tileVisible(tile, b));
+    const visibleFurniture = this.warmupFurniture.some((e) => this.entityNear(e, b));
+    if (!visibleTile && !visibleFurniture) return;
+    const tileTurn = this.warmupSliceCount % 2 === 1;
+    this.warmupSliceCount++;
+    const doTile = visibleTile && (!visibleFurniture || tileTurn);
+    if (doTile) {
+      const tile = this.takeWarmupTile();
+      if (tile && !this.bgTiles.has(tile.id)) this.bakeBackgroundTile(tile, scene);
+    } else {
+      const budget = slice.didTimeout ? 4 : Math.min(8, Math.max(3, slice.timeRemaining()));
+      const started = performance.now();
+      let baked = 0;
+      while (this.warmupFurniture.length && (baked === 0 || performance.now() - started < budget)) {
+        const e = this.takeWarmupFurniture();
+        if (!e) break;
+        if (e.id !== undefined && !this.spriteCache.has(e.id)) {
+          this.spriteCache.set(e.id, this.bakeEntity(e));
+        }
+        baked++;
+      }
+    }
+    this.scheduleWarmup();
+  }
+
+  private bakeBackgroundTile(tile: BackgroundTile, scene: Scene) {
+    const img = document.createElement("canvas");
+    img.width = Math.ceil(tile.w * BAKE_SCALE);
+    img.height = Math.ceil(tile.h * BAKE_SCALE);
+    const g = img.getContext("2d");
+    if (!g) return;
+    g.scale(BAKE_SCALE, BAKE_SCALE);
+    g.beginPath();
+    g.rect(0, 0, tile.w, tile.h);
+    g.clip();
+    g.translate(-tile.x, -tile.y);
+    ZLIFT = 0;
+    drawFloors(g, scene);
+    drawBackWalls(g, scene);
+    this.drawLighting(g, scene.date);
+    this.bgTiles.set(tile.id, img);
+  }
+
   private render() {
     const c = this.ctx;
     const dpr = this.dpr;
@@ -7196,6 +7533,25 @@ export class OfficeGame {
       labWorking: false,
     };
 
+    // What the baked art depends on. The denah carries the office name
+    // and the worship room; nameplates and the reception desk also carry
+    // everybody's names, so a rename rebakes the furniture and nothing
+    // else. A change only empties the cache it really invalidates and
+    // asks for a fresh warmup queue: this frame draws live, the bake
+    // follows in idle time.
+    const bgKey = `${BAKE_SCALE}|${scene.officeName}|${scene.worship}`;
+    const namesKey = `${BAKE_SCALE}|${scene.playerName}|${scene.officeName}|${scene.worship}|${scene.employeeNames.join("\u0000")}`;
+    if (bgKey !== this.bgKey) {
+      this.bgKey = bgKey;
+      this.bgTiles.clear();
+      this.warmupNeedsQueue = true;
+    }
+    if (namesKey !== this.spriteKey) {
+      this.spriteKey = namesKey;
+      this.spriteCache.clear();
+      this.warmupNeedsQueue = true;
+    }
+
     this.drawBackground(c, scene, vx0, vy0, vx1, vy1);
     // windows and the wall clock follow the hour, over the baked walls
     // and under everyone who might stand in front of them
@@ -7220,6 +7576,18 @@ export class OfficeGame {
       c.stroke();
     }
     const entities = furniture(c, scene);
+    if (this.warmupNeedsQueue) {
+      this.warmupNeedsQueue = false;
+      this.warmupScene = scene;
+      this.warmupTiles = this.backgroundGeometry().filter((tile) => !this.bgTiles.has(tile.id));
+      this.warmupFurniture = entities.filter(
+        (e) => e.id !== undefined && !e.dyn && !this.spriteCache.has(e.id),
+      );
+    }
+    // The first frame schedules its own warmup once it is on screen.
+    // Every later render may have brought unbaked rooms into view, by
+    // drag, zoom, rename, or quality change, so it asks again here.
+    if (this.firstFramePainted) this.scheduleWarmup();
     const people: Array<{ person: Person; look: Appearance; name: string; isPlayer: boolean }> = [
       ...this.npcs.map((n) => ({ person: n as Person, look: n.def.look, name: n.def.name, isPlayer: false })),
       { person: this.player, look: this.profile, name: this.profile.displayName, isPlayer: true },
@@ -7258,37 +7626,17 @@ export class OfficeGame {
       });
     }
     entities.sort((a, b) => a.y - b.y);
-    // Nameplates and the reception desk carry the names, so a rename
-    // rebakes the furniture; nothing else about a static piece changes.
-    const namesKey = `${scene.playerName}|${scene.officeName}|${scene.worship}|${scene.employeeNames.join("\u0000")}`;
-    if (namesKey !== this.spriteKey) {
-      this.spriteKey = namesKey;
-      this.spriteCache.clear();
-    }
-    // Baking is spread over the first frames a piece is on screen, a few
-    // milliseconds at a time, so opening the office never stalls on it.
-    // Until the visible static pieces are baked the scene counts as
-    // active; after that an unchanged office can fall to the idle cadence.
-    this.bakePending = false;
-    const bakeDeadline =
-      performance.now() + (this.visualQuality === "tajam" ? 6 : this.visualQuality === "ringan" ? 3 : 4);
-    let baked = 0;
+    // No baking inside a frame, ever. A piece the idle warmup has
+    // reached is one blit; a piece it has not reached yet is drawn live
+    // at full detail, which is what makes the first frame complete
+    // without paying for the whole building's bake up front.
     for (const e of entities) {
       // An unbaked piece can reach this far from its anchor (the bake
       // window); a baked one is culled by its real painted bounds.
       const near = e.sx === undefined || e.sy === undefined ||
         (e.sx > vx0 - 360 && e.sx < vx1 + 360 && e.sy > vy0 - 190 && e.sy < vy1 + 340);
       if (e.id !== undefined && !e.dyn) {
-        let sprite = this.spriteCache.get(e.id);
-        if (sprite === undefined && near) {
-          if (baked < 2 || performance.now() < bakeDeadline) {
-            sprite = this.bakeEntity(e);
-            this.spriteCache.set(e.id, sprite);
-            baked++;
-          } else {
-            this.bakePending = true;
-          }
-        }
+        const sprite = this.spriteCache.get(e.id);
         if (sprite) {
           if (sprite.x < vx1 && sprite.x + sprite.w > vx0 && sprite.y < vy1 && sprite.y + sprite.h > vy0) {
             c.drawImage(sprite.img, sprite.x, sprite.y, sprite.w, sprite.h);
@@ -7395,54 +7743,37 @@ export class OfficeGame {
 
   /**
    * Floors, platforms, walls and glows never move, but they are thousands
-   * of tiles, flecks and window panes — paint them once into an offscreen
-   * canvas at BAKE_SCALE (again only when the office name changes — the
-   * windows, wall clock and siang-malam light are drawn over it) and blit
-   * just the slice the camera can see.
+   * of tiles, flecks and window panes. They are baked once at BAKE_SCALE
+   * into a grid of small cells, in idle time after the first frame (the
+   * windows, wall clock and siang-malam light are drawn over them). A
+   * frame blits the cells that exist and draws the missing ones live in
+   * one traversal clipped to their union, so the office is complete and
+   * sharp from the first frame and no frame ever pays for the bake.
    */
   private drawBackground(c: Ctx, scene: Scene, vx0: number, vy0: number, vx1: number, vy1: number) {
-    const key = `${scene.officeName}|${scene.worship}`;
-    const pad = 24;
-    const ox = ISO_BOUNDS.minX - pad;
-    const oy = ISO_BOUNDS.minY - pad;
-    const fullW = ISO_BOUNDS.maxX - ISO_BOUNDS.minX + pad * 2;
-    const fullH = ISO_BOUNDS.maxY - ISO_BOUNDS.minY + pad * 2;
-    if (!this.bgCache || this.bgCache.key !== key) {
-      // With the new wing, one bake at BAKE_SCALE would pass the canvas
-      // area a phone allows (about 16.7M pixels on iOS) and come back
-      // blank. Two side-by-side tiles stay well under it, at the same
-      // sharpness, and a frame still blits only what the camera sees.
-      const tiles: Array<{ x: number; img: HTMLCanvasElement }> = [];
-      const tileW = Math.ceil(fullW / 2);
-      for (let x = 0; x < fullW; x += tileW) {
-        const w = Math.min(tileW, fullW - x);
-        const img = document.createElement("canvas");
-        img.width = w * BAKE_SCALE;
-        img.height = fullH * BAKE_SCALE;
-        const g = img.getContext("2d");
-        if (g) {
-          g.scale(BAKE_SCALE, BAKE_SCALE);
-          g.beginPath();
-          g.rect(0, 0, w, fullH);
-          g.clip();
-          g.translate(-ox - x, -oy);
-          ZLIFT = 0;
-          drawFloors(g, scene);
-          drawBackWalls(g, scene);
-          this.drawLighting(g, scene.date);
-        }
-        tiles.push({ x: ox + x, img });
+    const missing: BackgroundTile[] = [];
+    for (const tile of this.backgroundGeometry()) {
+      if (tile.x >= vx1 || tile.x + tile.w <= vx0 || tile.y >= vy1 || tile.y + tile.h <= vy0) continue;
+      const img = this.bgTiles.get(tile.id);
+      if (img) {
+        // The canvas was ceiled to whole pixels; blitting it back at
+        // canvas size over bake scale keeps the painted part exact and
+        // the transparent remainder harmless, so cells meet cleanly.
+        c.drawImage(img, tile.x, tile.y, img.width / BAKE_SCALE, img.height / BAKE_SCALE);
+      } else {
+        missing.push(tile);
       }
-      this.bgCache = { key, tiles };
     }
-    for (const tile of this.bgCache.tiles) {
-      const sx = Math.max(0, Math.floor((vx0 - tile.x - 2) * BAKE_SCALE));
-      const sy = Math.max(0, Math.floor((vy0 - oy - 2) * BAKE_SCALE));
-      const sw = Math.min(tile.img.width, Math.ceil((vx1 - tile.x + 2) * BAKE_SCALE)) - sx;
-      const sh = Math.min(tile.img.height, Math.ceil((vy1 - oy + 2) * BAKE_SCALE)) - sy;
-      if (sw <= 0 || sh <= 0) continue;
-      c.drawImage(tile.img, sx, sy, sw, sh, tile.x + sx / BAKE_SCALE, oy + sy / BAKE_SCALE, sw / BAKE_SCALE, sh / BAKE_SCALE);
-    }
+    if (!missing.length) return;
+    c.save();
+    c.beginPath();
+    for (const tile of missing) c.rect(tile.x, tile.y, tile.w, tile.h);
+    c.clip();
+    ZLIFT = 0;
+    drawFloors(c, scene);
+    drawBackWalls(c, scene);
+    this.drawLighting(c, scene.date);
+    c.restore();
   }
 
   /** Flat dark-slate backdrop with a soft vignette, like the reference diorama. */
@@ -7471,15 +7802,19 @@ export class OfficeGame {
     grad.addColorStop(1, "#39424a");
     c.fillStyle = grad;
     c.fillRect(0, 0, w, h);
-    // pixel dither
+    // pixel dither, one path per tone
     c.fillStyle = "rgba(255,255,255,0.045)";
+    c.beginPath();
     for (let y = 6; y < h; y += 26) {
-      for (let x = 6 + ((y * 7) % 17); x < w; x += 29) c.fillRect(x, y, 3, 3);
+      for (let x = 6 + ((y * 7) % 17); x < w; x += 29) c.rect(x, y, 3, 3);
     }
+    c.fill();
     c.fillStyle = "rgba(10,14,18,0.10)";
+    c.beginPath();
     for (let y = 19; y < h; y += 26) {
-      for (let x = 16 + ((y * 11) % 13); x < w; x += 29) c.fillRect(x, y, 3, 3);
+      for (let x = 16 + ((y * 11) % 13); x < w; x += 29) c.rect(x, y, 3, 3);
     }
+    c.fill();
     const vig = c.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.36, w / 2, h / 2, Math.max(w, h) * 0.78);
     vig.addColorStop(0, "rgba(10,14,18,0)");
     vig.addColorStop(1, "rgba(10,14,18,0.34)");
